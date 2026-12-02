@@ -135,8 +135,9 @@ generates and opens the report from [Alfred](https://www.alfredapp.com/)
 2. Download the workflow file and double-click it to import it into Alfred.
 3. Pick your clone as the *Repository folder* in the workflow's configuration.
 
-Then type `gittimeline` in Alfred. A notification reports the result, or what
-went wrong.
+Then type `gittimeline` in Alfred. A notification tells you that the timeline
+is being generated, then the report opens in your browser. If something is
+missing or the run fails, the notification says what.
 
 ## Development
 
