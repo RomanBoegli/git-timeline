@@ -99,10 +99,89 @@ def test_timeline_matches_the_payload(load, payload):
         assert trace["symbol"] == SYMBOLS[repo["folder"] % len(SYMBOLS)]
         sizes = [7 + 3.5 * min(math.log10(1 + row[5] + row[6]), 4) for row in rows]
         assert trace["size"] == pytest.approx(sizes)
-        assert [data[2] for data in trace["customdata"]] == [row[2][:8] for row in rows]
-        assert [data[5] for data in trace["customdata"]] == [expected_change(row) for row in rows]
-        star = "* " if repo["pending"] else ""
-        assert {data[0] for data in trace["customdata"]} == {star + repo_label(payload, repo)}
+        # Plotly reports the hovered commit but draws no label of its own; the page shows a card instead
+        assert trace["hoverinfo"] == "none"
+        assert trace["tips"] == [expected_tip(payload, row) for row in rows]
+
+
+WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def expected_tip(payload, row):
+    """What the hover card says about a commit."""
+    repo = payload["repos"][row[0]]
+    lines = row[9].split("\n")
+    body = " ".join(" ".join(lines[1:]).split())
+    if len(body) > 180:
+        body = body[:177].rstrip() + "..."
+    when = datetime.strptime(row[1], "%Y-%m-%d %H:%M:%S")
+    return {
+        "repo": repo_label(payload, repo),
+        "pending": repo["pending"],
+        "subject": " ".join(lines[0].split()),
+        "body": body,
+        "when": f"{WEEKDAY_NAMES[when.weekday()]}, {when:%b} {when.day}, {when.year} · {when:%H:%M}",
+        "branches": row[4],
+        "change": expected_change(row),
+        "hash": row[2][:8],
+        "committer": row[3],
+    }
+
+
+def test_hover_card(load, payload):
+    # the commit whose message tries to inject markup, with its repository shown alone
+    repo_index, commit_index, row = next(
+        (row[0], [r for r in payload["commits"] if r[0] == row[0]].index(row), row)
+        for row in payload["commits"] if "<script>" in row[9]
+    )
+    dom, dump = load(f"only={repo_index}&act=hover:{repo_index}:{commit_index}")
+    tip = dump["tip"]
+    facts = expected_tip(payload, row)
+    assert tip["hidden"] is False
+    assert tip["text"] == [
+        facts["repo"], facts["subject"], *([facts["body"]] if facts["body"] else []),
+        "When", facts["when"], "Branch", facts["branches"], "Change", facts["change"],
+        "Commit", facts["hash"], "Committer", facts["committer"],
+    ]
+    assert "<script>alert(1)</script>" in facts["subject"]
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in dom  # shown as text, not run
+
+    added = half_up(5 * row[5] / (row[5] + row[6]))
+    added = min(max(added, 1 if row[5] else 0), 4 if row[6] else 5)
+    assert tip["blocks"] == ["is-added"] * added + ["is-removed"] * (5 - added)
+
+    left, top, right, bottom = tip["box"]
+    width, height = tip["viewport"]
+    assert 0 <= left < right <= width and 0 <= top < bottom <= height
+    ring_left, ring_top, ring_size = tip["ring"]
+    assert ring_size == pytest.approx(7 + 3.5 * min(math.log10(1 + row[5] + row[6]), 4) + 10, abs=0.01)
+    plot = dump["plot"]
+    assert plot["left"] <= ring_left <= plot["left"] + plot["width"]
+    assert plot["top"] <= ring_top <= plot["top"] + plot["height"]
+
+
+def test_no_hover_card_without_hovering(load):
+    _dom, dump = load()
+    assert dump["tip"]["hidden"] is True and dump["crosshair"]["hidden"] is True
+
+
+@pytest.mark.parametrize("x, y", [(0.5, 0.25), (0.1, 0.9)])
+def test_live_coordinates_follow_the_pointer(load, payload, x, y):
+    _dom, dump = load(f"act=move:{x}:{y}")
+    assert dump["crosshair"]["hidden"] is False
+    plot = dump["plot"]
+    # synthetic mouse events land on whole pixels, so allow one pixel of slack on either axis
+    start, end = (datetime.strptime(text, "%Y-%m-%d %H:%M:%S") for text in dump["range"])
+    expected = start + (end - start) * x
+    weekday, rest = dump["crosshair"]["date"].split(", ")
+    shown = datetime.strptime(f"{expected.year} {rest}", "%Y %b %d · %H:%M")
+    assert abs(shown - expected) <= (end - start) / plot["width"] + timedelta(minutes=1)
+    assert weekday == WEEKDAY_NAMES[shown.weekday()]
+    # the y axis counts minutes from the first hour; the top of the plot is the end of its range
+    low, high = dump["yrange"]
+    minute = payload["meta"]["startHour"] * 60 + (high - (high - low) * y)
+    hours, minutes = map(int, dump["crosshair"]["time"].split(":"))
+    assert abs(hours * 60 + minutes - minute) <= (high - low) / plot["height"] + 1
 
 
 def test_timeline_opens_on_the_latest_eight_days(load, payload):
@@ -386,11 +465,12 @@ def test_commit_search(load, payload):
 
 
 def test_text_from_repositories_never_becomes_markup(load):
-    dom, dump = load()
-    messages = [data[4] for trace in dump["traces"] for data in trace["customdata"]]
-    hostile = [message for message in messages if "script" in message or "onerror" in message or "%{x}" in message]
+    dom, dump = load("range=all")
+    subjects = [tip["subject"] for trace in dump["traces"] for tip in trace["tips"]]
+    hostile = [subject for subject in subjects if "<script>" in subject or "onerror" in subject or "%{x}" in subject]
     assert len(hostile) == 3
-    assert all("<" not in message and ">" not in message for message in messages)
+    # the commit list shows them, as text
+    assert "&lt;img src=x onerror=alert(1)&gt;" in dom
     without_payload = re.sub(r'<script type="application/json" id="payload">.*?</script>', "", dom, flags=re.S)
     without_dump = re.sub(r'<script id="dump" type="application/json">.*?</script>', "", without_payload, flags=re.S)
     assert "<img src=x" not in without_dump and "<img src=\"x\"" not in without_dump

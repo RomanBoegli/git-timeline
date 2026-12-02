@@ -201,15 +201,6 @@
   // Timeline
   // ---------------------------------------------------------------------------------------------
   var timeline = document.getElementById('timeline');
-  var HOVER_TEMPLATE =
-    '<b>%{customdata[0]}</b><br>' +
-    'Branch: %{customdata[1]}<br>' +
-    'Commit: %{customdata[2]}<br>' +
-    'Committer: %{customdata[3]}<br>' +
-    'When: %{x|%b %d, %Y} at %{y}<br>' +
-    'Change: %{customdata[5]}<br>' +
-    '<br>%{customdata[4]}' +
-    '<extra></extra>';
 
   // The y axis has one category per minute, so a commit sits exactly at its time of day
   function minuteCategories() {
@@ -264,7 +255,6 @@
 
   function buildTraces() {
     return repos.map(function (repo) {
-      var title = escapeForPlotly(collapse(repoTitle(repo)));
       return {
         type: 'scatter',
         mode: 'markers',
@@ -273,17 +263,8 @@
         // The full timestamp is used on purpose: within a day, commits drift to the right as time passes
         x: repo.commits.map(function (commit) { return commit.when; }),
         y: repo.commits.map(function (commit) { return commit.when.slice(11, 16); }),
-        customdata: repo.commits.map(function (commit) {
-          return [
-            title,
-            escapeForPlotly(collapse(commit.branches)),
-            commit.hash.slice(0, 8),
-            escapeForPlotly(truncate(collapse(commit.committer), 56)),
-            escapeForPlotly(truncate(collapse(commit.message), 110)),
-            changeText(commit)
-          ];
-        }),
-        hovertemplate: HOVER_TEMPLATE,
+        // Plotly still reports which commit is under the pointer; the page draws its own hover card
+        hoverinfo: 'none',
         marker: {
           color: repoColour(repo),
           symbol: repoSymbol(repo),
@@ -310,12 +291,6 @@
       paper_bgcolor: surface,
       plot_bgcolor: surface,
       hovermode: 'closest',
-      hoverlabel: {
-        bgcolor: token('--chart-hover-surface'),
-        bordercolor: token('--chart-hover-border'),
-        align: 'left',
-        font: { color: token('--chart-hover-ink'), size: 13, family: 'Arial, sans-serif' }
-      },
       xaxis: {
         title: { text: 'Date', standoff: 15 },
         range: initialRange(),
@@ -363,6 +338,187 @@
         return state.highlight === null || state.highlight === repo.index ? 1 : DIMMED_OPACITY;
       })
     });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Hover card: what the commit under the pointer is, drawn by the page instead of by Plotly.
+  // All text is inserted with textContent, so nothing a repository contains can become markup.
+  // ---------------------------------------------------------------------------------------------
+  var tip = document.getElementById('commit-tip');
+  var ring = document.getElementById('hover-ring');
+  var tipTimer = null;
+
+  function tipFacts(commit) {
+    var lines = commit.message.split('\n');
+    return {
+      repo: commit.repo.label,
+      pending: commit.repo.pending,
+      subject: collapse(lines[0]),
+      body: truncate(collapse(lines.slice(1).join(' ')), 180),
+      when: WEEKDAYS[weekdayOf(commit.when)] + ', ' + MONTHS[+commit.when.slice(5, 7) - 1] + ' ' +
+        (+commit.when.slice(8, 10)) + ', ' + commit.when.slice(0, 4) + ' · ' + commit.when.slice(11, 16),
+      branches: commit.branches,
+      change: changeText(commit),
+      hash: commit.hash.slice(0, 8),
+      committer: commit.committer
+    };
+  }
+
+  // Five blocks, split by the share of added and removed lines
+  function diffstat(commit) {
+    var holder = element('span', 'diffstat');
+    var added = 0;
+    var removed = 0;
+    if (commit.lines > 0) {
+      added = Math.round(5 * commit.insertions / commit.lines);
+      added = Math.min(Math.max(added, commit.insertions ? 1 : 0), commit.deletions ? 4 : 5);
+      removed = 5 - added;
+    }
+    for (var block = 0; block < 5; block += 1) {
+      holder.appendChild(element('i', block < added ? 'is-added' : block < added + removed ? 'is-removed' : ''));
+    }
+    return holder;
+  }
+
+  function fillTip(commit) {
+    var facts = tipFacts(commit);
+    tip.textContent = '';
+    var head = element('div', 'tip-head');
+    head.appendChild(swatch(commit.repo));
+    head.appendChild(element('span', 'tip-repo', facts.repo));
+    if (facts.pending) {
+      head.appendChild(element('span', 'badge', 'pending'));
+    }
+    tip.appendChild(head);
+    tip.appendChild(element('p', 'tip-subject', facts.subject));
+    if (facts.body) {
+      tip.appendChild(element('p', 'tip-body', facts.body));
+    }
+    var list = element('dl', 'tip-facts');
+    function fact(name, value, className) {
+      list.appendChild(element('dt', '', name));
+      var cell = element('dd', className || '', value);
+      list.appendChild(cell);
+      return cell;
+    }
+    fact('When', facts.when);
+    fact('Branch', facts.branches);
+    var change = fact('Change', facts.change);
+    if (!commit.merge) {
+      change.appendChild(diffstat(commit));
+    }
+    fact('Commit', facts.hash, 'tip-hash');
+    fact('Committer', facts.committer);
+    tip.appendChild(list);
+  }
+
+  function showTip(commit, point) {
+    window.clearTimeout(tipTimer);
+    var frame = timeline.getBoundingClientRect();
+    var x = point.xaxis._offset + point.xaxis.d2p(point.x);
+    var y = point.yaxis._offset + point.yaxis.d2p(point.y);
+    var size = markerSize(commit.lines);
+
+    ring.style.left = x + 'px';
+    ring.style.top = y + 'px';
+    ring.style.width = ring.style.height = (size + 10) + 'px';
+    ring.hidden = false;
+
+    fillTip(commit);
+    tip.hidden = false;
+    var card = tip.getBoundingClientRect();
+    var gap = size / 2 + 14;
+    var left = frame.left + x + gap;
+    if (left + card.width > window.innerWidth - 8) {
+      left = frame.left + x - gap - card.width;  // no room on the right: place it left of the commit
+    }
+    var top = Math.min(Math.max(frame.top + y - 28, 8), window.innerHeight - card.height - 8);
+    tip.style.left = Math.max(left, 8) + 'px';
+    tip.style.top = Math.max(top, 8) + 'px';
+  }
+
+  function hideTip() {
+    window.clearTimeout(tipTimer);
+    // a short grace period avoids flicker when the pointer crosses from one commit to the next
+    tipTimer = window.setTimeout(function () {
+      tip.hidden = true;
+      ring.hidden = true;
+    }, 60);
+  }
+
+  function wireHoverCard() {
+    timeline.on('plotly_hover', function (event) {
+      var point = event.points[0];
+      var repo = repos[point.curveNumber];
+      if (repo && repo.commits[point.pointNumber]) {
+        showTip(repo.commits[point.pointNumber], point);
+      }
+    });
+    timeline.on('plotly_unhover', hideTip);
+    window.addEventListener('scroll', hideTip, { passive: true });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Live coordinates: hairlines through the pointer, labelled with its date and its time of day
+  // ---------------------------------------------------------------------------------------------
+  var crosshair = document.getElementById('crosshair');
+
+  // Where a pointer position lies on the two axes, or null outside the plotting area
+  function coordinatesAt(clientX, clientY) {
+    var layout = timeline._fullLayout;
+    if (!layout || !layout.xaxis || !layout.yaxis) {
+      return null;
+    }
+    var frame = timeline.getBoundingClientRect();
+    var xaxis = layout.xaxis;
+    var yaxis = layout.yaxis;
+    var x = clientX - frame.left - xaxis._offset;
+    var y = clientY - frame.top - yaxis._offset;
+    if (x < 0 || y < 0 || x > xaxis._length || y > yaxis._length) {
+      return null;
+    }
+    var categories = yaxis._categories || [];
+    var position = Math.min(Math.max(Math.round(yaxis.p2c(y)), 0), categories.length - 1);
+    var when = fromMs(xaxis.p2c(x));
+    return {
+      left: xaxis._offset + x,
+      top: yaxis._offset + y,
+      plot: { left: xaxis._offset, top: yaxis._offset, width: xaxis._length, height: yaxis._length },
+      date: WEEKDAYS[weekdayOf(when)] + ', ' + MONTHS[+when.slice(5, 7) - 1] + ' ' + (+when.slice(8, 10)) +
+        ' · ' + when.slice(11, 16),
+      time: categories[position] || ''
+    };
+  }
+
+  function drawCrosshair(clientX, clientY) {
+    var at = coordinatesAt(clientX, clientY);
+    crosshair.hidden = !at;
+    if (!at) {
+      return;
+    }
+    var vertical = document.getElementById('crosshair-x');
+    var horizontal = document.getElementById('crosshair-y');
+    var dateLabel = document.getElementById('crosshair-label-x');
+    var timeLabel = document.getElementById('crosshair-label-y');
+    vertical.style.left = at.left + 'px';
+    vertical.style.top = at.plot.top + 'px';
+    vertical.style.height = at.plot.height + 'px';
+    horizontal.style.top = at.top + 'px';
+    horizontal.style.left = at.plot.left + 'px';
+    horizontal.style.width = at.plot.width + 'px';
+    dateLabel.textContent = at.date;
+    dateLabel.style.left = at.left + 'px';
+    dateLabel.style.top = (at.plot.top + at.plot.height + 4) + 'px';
+    timeLabel.textContent = at.time;
+    timeLabel.style.left = (at.plot.left - 4) + 'px';
+    timeLabel.style.top = at.top + 'px';
+  }
+
+  function wireCrosshair() {
+    var wrap = timeline.parentNode;
+    // browsers deliver at most one mousemove per frame, and drawing is a handful of style changes
+    wrap.addEventListener('mousemove', function (event) { drawCrosshair(event.clientX, event.clientY); });
+    wrap.addEventListener('mouseleave', function () { crosshair.hidden = true; });
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -1055,7 +1211,7 @@
   // "dump" in the address makes the page describe what it drew, for automated checks
   function writeDump() {
     var summary = {
-      traces: timeline.data.map(function (trace) {
+      traces: timeline.data.slice(0, repos.length).map(function (trace, index) {
         return {
           name: trace.name,
           x: trace.x,
@@ -1063,11 +1219,34 @@
           size: trace.marker.size,
           symbol: trace.marker.symbol,
           colour: trace.marker.color,
-          customdata: trace.customdata,
+          hoverinfo: trace.hoverinfo,
+          tips: repos[index].commits.map(tipFacts),
           visible: trace.visible === undefined ? true : trace.visible,
           opacity: trace.opacity === undefined ? 1 : trace.opacity
         };
       }),
+      tip: {
+        hidden: tip.hidden,
+        text: Array.prototype.map.call(tip.querySelectorAll('.tip-repo, .tip-subject, .tip-body, dt, dd'), function (node) {
+          return node.textContent;
+        }),
+        elements: tip.querySelectorAll('*').length,
+        blocks: Array.prototype.map.call(tip.querySelectorAll('.diffstat i'), function (node) { return node.className; }),
+        box: tip.hidden ? null : [tip.getBoundingClientRect().left, tip.getBoundingClientRect().top,
+          tip.getBoundingClientRect().right, tip.getBoundingClientRect().bottom],
+        ring: ring.hidden ? null : [parseFloat(ring.style.left), parseFloat(ring.style.top), parseFloat(ring.style.width)],
+        viewport: [window.innerWidth, window.innerHeight]
+      },
+      yrange: timeline._fullLayout.yaxis.range,
+      crosshair: {
+        hidden: crosshair.hidden,
+        date: document.getElementById('crosshair-label-x').textContent,
+        time: document.getElementById('crosshair-label-y').textContent
+      },
+      plot: (function () {
+        var layout = timeline._fullLayout;
+        return { left: layout.xaxis._offset, top: layout.yaxis._offset, width: layout.xaxis._length, height: layout.yaxis._length };
+      })(),
       range: state.range,
       categories: timeline.layout.yaxis.categoryarray.length,
       tickvals: timeline.layout.yaxis.tickvals,
@@ -1156,6 +1335,16 @@
     }
   }
 
+  // A real mouse event on the chart's own pointer layer, at a position given relative to the chart
+  function movePointer(x, y) {
+    var frame = timeline.getBoundingClientRect();
+    timeline.querySelector('.nsewdrag').dispatchEvent(new MouseEvent('mousemove', {
+      bubbles: true,
+      clientX: frame.left + x,
+      clientY: frame.top + y
+    }));
+  }
+
   // "act" in the address replays interactions (act=click:3;sort:name;preset:all), for automated checks
   function replayActions() {
     (options.act || '').split(';').filter(Boolean).forEach(function (action) {
@@ -1179,6 +1368,25 @@
         commitSearch.dispatchEvent(new Event('input'));
       } else if (kind === 'more') {
         commitMore.click();
+      } else if (kind === 'hover') {
+        // hover:<repository>:<commit> points at one commit, as the pointer would (negative: from the end)
+        var commitIndex = +action.split(':')[2];
+        if (commitIndex < 0) {
+          commitIndex += repos[+value].commits.length;
+        }
+        var target = repos[+value].commits[commitIndex];
+        var axes = timeline._fullLayout;
+        movePointer(
+          axes.xaxis._offset + axes.xaxis.d2p(target.when),
+          axes.yaxis._offset + axes.yaxis.d2p(target.when.slice(11, 16))
+        );
+      } else if (kind === 'move') {
+        // move:<x>:<y> moves the pointer to a position inside the plot, given as fractions of its size
+        var layout = timeline._fullLayout;
+        movePointer(
+          layout.xaxis._offset + layout.xaxis._length * +value,
+          layout.yaxis._offset + layout.yaxis._length * +action.split(':')[2]
+        );
       }
     });
   }
@@ -1196,10 +1404,20 @@
       applyHighlight();
     }
     timeline.on('plotly_relayout', onRangeChange);
+    wireHoverCard();
+    wireCrosshair();
     render();
     followSize(timeline);
     followSize(daily);
-    replayActions();
+    if (options.act) {
+      // after the charts have settled into their containers, which would cancel a replayed hover
+      window.setTimeout(function () {
+        replayActions();
+        if ('dump' in options) {
+          window.setTimeout(writeDump, 400);
+        }
+      }, 200);
+    }
     root.setAttribute('data-ready', '1');
   });
 })();

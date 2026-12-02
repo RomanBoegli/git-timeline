@@ -53,7 +53,16 @@
   </section>
   <div class="workspace">
     <section class="card timeline-card" aria-label="Commit timeline">
-      <div id="timeline"></div>
+      <div class="timeline-wrap">
+        <div id="timeline"></div>
+        <div id="crosshair" class="crosshair" hidden aria-hidden="true">
+          <div class="crosshair-line" id="crosshair-x"></div>
+          <div class="crosshair-line" id="crosshair-y"></div>
+          <div class="crosshair-label" id="crosshair-label-x"></div>
+          <div class="crosshair-label" id="crosshair-label-y"></div>
+        </div>
+        <div id="hover-ring" class="hover-ring" hidden aria-hidden="true"></div>
+      </div>
     </section>
     <aside class="card repo-panel" aria-label="Repositories">
       <div class="panel-head">
@@ -119,6 +128,7 @@
     <button type="button" id="commit-more" class="link-button" hidden>Show more</button>
   </section>
 </main>
+<div id="commit-tip" class="commit-tip" role="tooltip" hidden></div>
 <script type="application/json" id="payload">{{payload}}</script>
 {{plotly}}
 <script>
