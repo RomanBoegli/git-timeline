@@ -136,17 +136,16 @@ h2 { margin: 0; font-size: 14px; font-weight: 650; }
   align-items: start;
 }
 
-.timeline-card { padding: 4px 4px 0; overflow: hidden; }
+.timeline-card { padding: 4px 4px 12px; overflow: hidden; }
 
-/* Plotly leaves an empty band below the range slider's axis title; the card clips most of it */
-#timeline { width: 100%; height: var(--timeline-height); margin-bottom: -42px; }
+#timeline { width: 100%; height: var(--timeline-height); }
 
 .repo-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 14px 8px 10px;
-  max-height: calc(var(--timeline-height) - 36px);
+  max-height: calc(var(--timeline-height) + 18px);
 }
 
 .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 8px; }
@@ -262,6 +261,57 @@ h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .heat-legend { display: flex; align-items: center; justify-content: flex-end; gap: 3px; color: var(--ink-3); font-size: 11.5px; }
 .heat-legend span { padding: 0 4px; }
 .heat-legend i { width: 14px; height: 14px; border-radius: 3px; }
+
+/* Commit list */
+.list-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px 12px; align-items: stretch; }
+.list-card .link-button { align-self: flex-start; }
+
+#commit-search {
+  flex: 0 1 380px;
+  min-width: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.table-scroll { overflow-x: auto; }
+
+.commit-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.commit-table th {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.commit-table td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+.commit-table tbody tr:hover { background: var(--surface-hover); }
+.commit-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.commit-table .when { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.commit-table .repo { display: flex; align-items: center; gap: 6px; }
+.commit-table .repo .repo-swatch { flex: none; margin: 0; }
+.commit-table .branch { color: var(--ink-2); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+/* The message takes the remaining width and is cut with an ellipsis; the full text is in its tooltip */
+.commit-table .message { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.hash-button {
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  padding: 0 4px;
+  color: var(--ink-2);
+  cursor: pointer;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.hash-button:hover { background: var(--line); color: var(--ink); }
 
 .sr-only {
   position: absolute;

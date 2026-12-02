@@ -32,7 +32,7 @@
   var SORTS = ['recent', 'name', 'commits', 'lines', 'pending'];
 
   // What the reader has chosen. "range" is the part of the timeline that is visible.
-  var state = { hidden: {}, sort: 'recent', highlight: null, range: null };
+  var state = { hidden: {}, sort: 'recent', highlight: null, range: null, query: '' };
 
   // ---------------------------------------------------------------------------------------------
   // Data. Times are local wall-clock strings ("YYYY-MM-DD HH:MM:SS") and are never given to Date
@@ -324,8 +324,7 @@
         linecolor: surface,
         zeroline: false,
         ticks: '',
-        // the range slider reserves the room below the axis itself; reserving it twice leaves a gap
-        automargin: false,
+        automargin: true,
         rangeslider: {
           visible: true,
           bgcolor: token('--chart-slider'),
@@ -532,7 +531,7 @@
       xaxis: { type: 'date', tickformat: '%b %d', fixedrange: true, showgrid: false, ticks: '', linecolor: token('--chart-grid-x') },
       yaxis: { rangemode: 'tozero', fixedrange: true, gridcolor: token('--chart-grid-y'), zeroline: false, ticks: '', nticks: 5 }
     };
-    Plotly.react(daily, [trace], layout, { responsive: true, displayModeBar: false });
+    Plotly.react(daily, [trace], layout, { displayModeBar: false });
     if (!dailyReady) {
       dailyReady = true;
       daily.on('plotly_click', function (event) {
@@ -624,6 +623,139 @@
     setText('heatmap-note', busiest.count
       ? 'Busiest: ' + WEEKDAYS[busiest.weekday] + ' ' + pad(meta.startHour + busiest.hour) + ':00, ' + plural(busiest.count, 'commit')
       : 'No commits in view');
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Commit list: the commits of the selection as a table, newest first
+  // ---------------------------------------------------------------------------------------------
+  var PAGE_SIZE = 100;
+  var commitRows = document.getElementById('commit-rows');
+  var commitSearch = document.getElementById('commit-search');
+  var commitMore = document.getElementById('commit-more');
+  var listed = PAGE_SIZE;
+
+  function longDateTime(when) {
+    var year = when.slice(0, 4) === meta.generated.slice(0, 4) ? '' : ' ' + when.slice(0, 4);
+    return WEEKDAYS[weekdayOf(when)] + ', ' + MONTHS[+when.slice(5, 7) - 1] + ' ' + (+when.slice(8, 10)) + year +
+      ' · ' + when.slice(11, 16);
+  }
+  function subjectOf(commit) {
+    return collapse(commit.message.split('\n')[0]);
+  }
+  function matchingCommits() {
+    var query = state.query;
+    var result = [];
+    for (var i = commits.length - 1; i >= 0; i -= 1) {  // stored oldest first, listed newest first
+      var commit = commits[i];
+      if (state.hidden[commit.repo.index] || commit.when < state.range[0] || commit.when > state.range[1]) {
+        continue;
+      }
+      var haystack = [commit.message, commit.repo.label, commit.branches, commit.committer, commit.hash].join('\n');
+      if (!query || haystack.toLowerCase().indexOf(query) >= 0) {
+        result.push(commit);
+      }
+    }
+    return result;
+  }
+
+  function buildCommitRow(commit) {
+    var row = element('tr');
+    row.appendChild(element('td', 'when', longDateTime(commit.when)));
+
+    var repoCell = element('td');
+    var repo = element('span', 'repo');
+    repo.appendChild(swatch(commit.repo));
+    var label = element('span');
+    label.appendChild(element('span', 'repo-folder', commit.repo.folder + '/'));
+    label.appendChild(element('span', 'repo-name', commit.repo.name));
+    repo.appendChild(label);
+    repoCell.appendChild(repo);
+    row.appendChild(repoCell);
+
+    var branch = element('td', 'branch', commit.branches);
+    branch.title = commit.branches;
+    row.appendChild(branch);
+
+    var message = element('td', 'message', subjectOf(commit));
+    message.title = commit.message;
+    row.appendChild(message);
+
+    row.appendChild(element('td', 'numeric', commit.merge
+      ? 'merge'
+      : '+' + formatNumber(commit.insertions) + ' −' + formatNumber(commit.deletions)));
+
+    var hashCell = element('td');
+    var hash = element('button', 'hash-button', commit.hash.slice(0, 8));
+    hash.type = 'button';
+    hash.title = 'Copy the full hash';
+    hash.setAttribute('data-hash', commit.hash);
+    hashCell.appendChild(hash);
+    row.appendChild(hashCell);
+    return row;
+  }
+
+  function renderCommitList() {
+    var matching = matchingCommits();
+    var shown = matching.slice(0, listed);
+    var fragment = document.createDocumentFragment();
+    shown.forEach(function (commit) { fragment.appendChild(buildCommitRow(commit)); });
+    commitRows.textContent = '';
+    commitRows.appendChild(fragment);
+    setText('commit-count', shown.length === matching.length
+      ? formatNumber(matching.length)
+      : formatNumber(shown.length) + ' of ' + formatNumber(matching.length));
+    document.getElementById('commit-empty').hidden = matching.length > 0;
+    commitMore.hidden = shown.length === matching.length;
+    commitMore.textContent = 'Show ' + Math.min(PAGE_SIZE, matching.length - shown.length) + ' more';
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var field = element('textarea');
+      field.value = text;
+      field.className = 'sr-only';
+      document.body.appendChild(field);
+      field.select();
+      var copied = document.execCommand('copy');
+      document.body.removeChild(field);
+      (copied ? resolve : reject)();
+    });
+  }
+
+  function wireCommitList() {
+    commitSearch.value = state.query;
+    commitSearch.addEventListener('input', function () {
+      state.query = commitSearch.value.trim().toLowerCase();
+      listed = PAGE_SIZE;
+      renderCommitList();
+      if ('dump' in options) {
+        writeDump();
+      }
+    });
+    commitMore.addEventListener('click', function () {
+      listed += PAGE_SIZE;
+      renderCommitList();
+      if ('dump' in options) {
+        writeDump();
+      }
+    });
+    commitRows.addEventListener('click', function (event) {
+      var button = event.target.closest ? event.target.closest('.hash-button') : null;
+      if (!button) {
+        return;
+      }
+      var hash = button.getAttribute('data-hash');
+      copyText(hash).then(function () {
+        button.textContent = 'copied';
+      }, function () {
+        button.textContent = hash;  // copying is not allowed here: show the full hash to select by hand
+      }).then(function () {
+        window.setTimeout(function () { button.textContent = hash.slice(0, 8); }, 1500);
+      });
+    });
   }
 
   var presetButtons = [];
@@ -877,9 +1009,30 @@
     renderRepoList();
     renderDaily();
     renderHeatmap();
+    listed = PAGE_SIZE;
+    renderCommitList();
     if ('dump' in options) {
       writeDump();
     }
+  }
+
+  // Charts follow the size of their container, whatever changes it (window, divider, fonts)
+  function followSize(chart) {
+    if (!window.ResizeObserver) {
+      window.addEventListener('resize', function () { Plotly.Plots.resize(chart); });
+      return;
+    }
+    var queued = false;
+    new ResizeObserver(function () {
+      if (queued) {
+        return;
+      }
+      queued = true;
+      window.requestAnimationFrame(function () {
+        queued = false;
+        Plotly.Plots.resize(chart);
+      });
+    }).observe(chart);
   }
 
   // The range slider reports every animation frame while it is dragged; one update per frame is enough
@@ -941,6 +1094,20 @@
         note: document.getElementById('heatmap-note').textContent,
         firstCell: heatCells[0][0].title
       },
+      list: {
+        query: state.query,
+        count: document.getElementById('commit-count').textContent,
+        shown: commitRows.children.length,
+        moreHidden: commitMore.hidden,
+        more: commitMore.textContent,
+        emptyHidden: document.getElementById('commit-empty').hidden,
+        rows: Array.prototype.slice.call(commitRows.children, 0, 3).map(function (row) {
+          return Array.prototype.map.call(row.children, function (cell) { return cell.textContent; });
+        }),
+        hashes: Array.prototype.map.call(commitRows.querySelectorAll('.hash-button'), function (button) {
+          return button.getAttribute('data-hash');
+        })
+      },
       rows: Array.prototype.map.call(repoList.querySelectorAll('.repo-row'), function (button) {
         return {
           index: +button.getAttribute('data-index'),
@@ -980,6 +1147,13 @@
     if (options.highlight !== undefined && repos[+options.highlight]) {
       state.highlight = +options.highlight;
     }
+    if (options.q) {
+      state.query = options.q.trim().toLowerCase();
+    }
+    if (+options.height > 0) {
+      // a fixed chart height, for screenshots that must not depend on the window
+      root.style.setProperty('--timeline-height', +options.height + 'px');
+    }
   }
 
   // "act" in the address replays interactions (act=click:3;sort:name;preset:all), for automated checks
@@ -1000,6 +1174,11 @@
         showAllButton.click();
       } else if (kind === 'day') {
         zoomToDay(value);
+      } else if (kind === 'search') {
+        commitSearch.value = value;
+        commitSearch.dispatchEvent(new Event('input'));
+      } else if (kind === 'more') {
+        commitMore.click();
       }
     });
   }
@@ -1010,13 +1189,16 @@
   buildHeatmap();
   rows = repos.map(buildRow);
   wireRepoList();
-  Plotly.newPlot(timeline, buildTraces(), buildLayout(), { responsive: true, displaylogo: false }).then(function () {
+  wireCommitList();
+  Plotly.newPlot(timeline, buildTraces(), buildLayout(), { displaylogo: false }).then(function () {
     state.range = visibleRange();
     if (state.highlight !== null) {
       applyHighlight();
     }
     timeline.on('plotly_relayout', onRangeChange);
     render();
+    followSize(timeline);
+    followSize(daily);
     replayActions();
     root.setAttribute('data-ready', '1');
   });

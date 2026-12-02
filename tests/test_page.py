@@ -328,6 +328,63 @@ def test_weekday_by_hour(load, payload, options, hidden):
     assert dump["heat"]["firstCell"] == f"Mon {first_hour:02d}:00–{first_hour + 1:02d}:00: {first} commit{'' if first == 1 else 's'}"
 
 
+def expected_list_rows(payload, start, end, hidden=(), query=""):
+    """The commits of the selection, newest first, as the table shows them."""
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    rows = []
+    for row in reversed(payload["commits"]):
+        repo = payload["repos"][row[0]]
+        label = repo_label(payload, repo)
+        haystack = "\n".join([row[9], label, row[4], row[3], row[2]]).lower()
+        if row[0] in hidden or not start <= row[1] <= end or query not in haystack:
+            continue
+        when = datetime.strptime(row[1], "%Y-%m-%d %H:%M:%S")
+        rows.append({
+            "hash": row[2],
+            "cells": [
+                f"{names[when.weekday()]}, {when:%b} {when.day} · {when:%H:%M}",
+                label,
+                row[4],
+                " ".join(row[9].split("\n")[0].split()),
+                "merge" if row[8] else f"+{row[5]:,} −{row[6]:,}",
+                row[2][:8],
+            ],
+        })
+    return rows
+
+
+def test_commit_list(load, payload):
+    _dom, dump = load("range=all&hide=1")
+    expected = expected_list_rows(payload, *dump["range"], hidden=(1,))
+    assert len(expected) > 100
+    assert dump["list"]["count"] == f"100 of {len(expected):,}"
+    assert dump["list"]["hashes"] == [row["hash"] for row in expected[:100]]
+    assert dump["list"]["rows"] == [row["cells"] for row in expected[:3]]
+    assert dump["list"]["moreHidden"] is False and dump["list"]["more"] == "Show 100 more"
+
+    _dom, more = load("range=all&hide=1&act=more")
+    assert more["list"]["hashes"] == [row["hash"] for row in expected[:200]]
+
+    _dom, default = load()
+    in_view = expected_list_rows(payload, *default["range"])
+    assert default["list"]["count"] == f"{len(in_view):,}" and default["list"]["moreHidden"] is True
+    assert default["list"]["hashes"] == [row["hash"] for row in in_view]
+
+
+def test_commit_search(load, payload):
+    _dom, dump = load("range=all&act=search:Checkout")
+    expected = expected_list_rows(payload, *dump["range"], query="checkout")
+    assert 0 < len(expected) < len(payload["commits"])
+    assert dump["list"]["query"] == "checkout"
+    assert dump["list"]["hashes"] == [row["hash"] for row in expected][:100]
+
+    _dom, by_repo = load("range=all&q=oss/cli-toolkit")
+    assert set(row[1] for row in by_repo["list"]["rows"]) == {"oss/cli-toolkit"}
+
+    _dom, nothing = load("range=all&q=no-such-text-anywhere")
+    assert nothing["list"]["count"] == "0" and nothing["list"]["emptyHidden"] is False
+
+
 def test_text_from_repositories_never_becomes_markup(load):
     dom, dump = load()
     messages = [data[4] for trace in dump["traces"] for data in trace["customdata"]]

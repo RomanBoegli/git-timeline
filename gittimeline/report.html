@@ -95,6 +95,29 @@
       </div>
     </section>
   </div>
+  <section class="card list-card" aria-labelledby="commits-title">
+    <div class="card-head">
+      <h2 id="commits-title">Commits <span id="commit-count" class="quiet"></span></h2>
+      <input type="search" id="commit-search" placeholder="Search message, repository, branch, committer or hash" aria-label="Search the commits in view">
+    </div>
+    <div class="table-scroll">
+      <table class="commit-table">
+        <thead>
+          <tr>
+            <th scope="col">When</th>
+            <th scope="col">Repository</th>
+            <th scope="col">Branch</th>
+            <th scope="col">Message</th>
+            <th scope="col" class="numeric">Lines</th>
+            <th scope="col">Commit</th>
+          </tr>
+        </thead>
+        <tbody id="commit-rows"></tbody>
+      </table>
+    </div>
+    <p id="commit-empty" class="card-note" hidden>No commits match.</p>
+    <button type="button" id="commit-more" class="link-button" hidden>Show more</button>
+  </section>
 </main>
 <script type="application/json" id="payload">{{payload}}</script>
 {{plotly}}
