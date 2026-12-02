@@ -35,7 +35,9 @@ def assign_colours(keys, cache_path=None):
     """Give every repository a palette slot and remember it, so its colour is the same on every run.
 
     A repository that was seen before keeps its slot. A new one takes the slot that is least used
-    among the repositories of this report, so colours repeat as late as possible.
+    among the repositories of this report, so colours repeat as late as possible. New repositories
+    are served in the order given; the first slots hold the strongest colours, so the most
+    important repositories should come first.
     """
     remembered = {}
     if cache_path is not None:
@@ -50,7 +52,7 @@ def assign_colours(keys, cache_path=None):
 
     slots = {key: remembered[key] for key in keys if key in remembered}
     usage = Counter(slots.values())
-    for key in sorted(keys):
+    for key in keys:
         if key not in slots:
             slots[key] = min(range(PALETTE_SIZE), key=lambda slot: (usage[slot], slot))
             usage[slots[key]] += 1

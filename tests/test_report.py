@@ -85,7 +85,7 @@ def test_colours_are_remembered(tmp_path):
     assert sorted(first.values()) == [0, 1, 2]
     assert json.loads(cache.read_text()) == first
 
-    # a new repository that sorts first does not shift the others
+    # a new repository does not shift the others, even when it comes first
     second = report.assign_colours(["a/aaa", "a/one", "a/two", "b/three"], cache)
     assert {key: second[key] for key in first} == first
     assert second["a/aaa"] == 3
@@ -105,10 +105,10 @@ def test_colours_repeat_only_when_the_palette_is_exhausted(tmp_path):
 
 
 def test_colours_without_or_with_broken_cache(tmp_path):
-    keys = ["b/x", "a/y"]
-    assert report.assign_colours(keys) == {"a/y": 0, "b/x": 1}
+    keys = ["b/busiest", "a/quiet"]  # new repositories are served in the order given
+    assert report.assign_colours(keys) == {"b/busiest": 0, "a/quiet": 1}
     broken = tmp_path / "colors.json"
     broken.write_text("{not json")
-    assert report.assign_colours(keys, broken) == {"a/y": 0, "b/x": 1}
-    broken.write_text(json.dumps({"a/y": 99, "b/x": "blue", "other": True}))
-    assert report.assign_colours(keys, broken) == {"a/y": 0, "b/x": 1}
+    assert report.assign_colours(keys, broken) == {"b/busiest": 0, "a/quiet": 1}
+    broken.write_text(json.dumps({"a/quiet": 99, "b/busiest": "blue", "other": True}))
+    assert report.assign_colours(keys, broken) == {"b/busiest": 0, "a/quiet": 1}

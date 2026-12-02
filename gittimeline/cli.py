@@ -169,8 +169,10 @@ def main():
         if not repos:
             sys.exit(f"No matching commits in the last {days:g} days ({len(found)} repositories searched).")
 
-    # The sample report always looks the same; real repositories keep their colour between runs
-    colours = assign_colours([repo_key(repo) for repo in repos], None if args.demo else colour_cache_path())
+    # Real repositories keep their colour between runs (the sample report always looks the same).
+    # The busiest ones are served first, so they get the strongest colours.
+    by_activity = sorted(repos, key=lambda repo: (-len(repo['commits']), repo_key(repo)))
+    colours = assign_colours([repo_key(repo) for repo in by_activity], None if args.demo else colour_cache_path())
     payload = build_payload(repos, days, start_hour, end_hour, now, colours, demo=args.demo)
     output_path = Path(args.output).expanduser()
     write_report(payload, output_path, use_cdn=args.cdn)
