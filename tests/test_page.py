@@ -160,6 +160,34 @@ def test_hover_card(load, payload):
     assert plot["top"] <= ring_top <= plot["top"] + plot["height"]
 
 
+@pytest.mark.parametrize("options", ["", "range=14", "range=30", "range=all"])
+def test_x_axis_has_a_row_of_hours_and_a_row_of_days(load, options):
+    _dom, dump = load(options)
+    start, end = (datetime.strptime(text, "%Y-%m-%d %H:%M:%S") for text in dump["range"])
+    pixels_per_day = dump["plot"]["width"] / ((end - start) / timedelta(days=1))
+    hours = next((step for step in (1, 2, 3, 6, 12) if pixels_per_day * step / 24 >= 26), None)
+    days = next((step for step in (1, 2, 7, 14) if pixels_per_day * step >= 88), 28)
+    assert dump["steps"] == {"hours": hours, "days": days}
+    axis = dump["axis"]
+    assert axis["dayStep"] == days
+    assert axis["dayLabels"] == ("period" if days == 1 else "instant")
+    assert axis["hoursShown"] is (hours is not None)
+    if hours:
+        assert axis["hourStep"] == hours
+    assert axis["sameRange"] is True
+
+
+def test_default_view_labels_every_day_and_every_sixth_hour(load):
+    _dom, dump = load()
+    assert dump["steps"] == {"hours": 6, "days": 1}
+    _dom, month = load("range=30")
+    assert month["steps"]["hours"] is None and month["steps"]["days"] > 1
+    # zooming out later relabels the axis the same way
+    _dom, zoomed = load("act=preset:30")
+    assert zoomed["steps"] == month["steps"]
+    assert zoomed["axis"] == month["axis"]
+
+
 def test_no_hover_card_without_hovering(load):
     _dom, dump = load()
     assert dump["tip"]["hidden"] is True and dump["crosshair"]["hidden"] is True

@@ -20,7 +20,9 @@
   /* Chart chrome; Plotly cannot read custom properties, so the script passes these on as values */
   --chart-surface: #ffffff;
   --chart-ink: #4b5563;
-  --chart-grid-x: #eaeef2;
+  --chart-ink-quiet: #8b93a1;
+  --chart-grid-hour: rgba(17, 24, 39, 0.04);
+  --chart-grid-x: #dfe4ea;
   --chart-grid-y: #f1f3f5;
   --chart-outline: #000000;
   --chart-slider: rgba(241, 245, 249, 0.55);

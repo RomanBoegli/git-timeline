@@ -17,6 +17,7 @@
   var payload = JSON.parse(document.getElementById('payload').textContent);
   var meta = payload.meta;
   var DAY = 86400000;
+  var HOUR = 3600000;
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var SYMBOLS = ['circle', 'square', 'diamond', 'cross', 'x', 'triangle-up'];
   // 8 hues in 3 tones. A repository keeps its slot between runs, so slot order must never change.
@@ -253,8 +254,28 @@
     return match.length ? match[0] : null;
   }
 
+  // The x axis is labelled in two rows: hours directly under the plot, days below them. How
+  // densely each row can be labelled depends on the zoom and on the width of the plot.
+  function axisSteps(range, width) {
+    var pixelsPerDay = width / ((toMs(range[1]) - toMs(range[0])) / DAY);
+    var hours = [1, 2, 3, 6, 12].filter(function (step) { return pixelsPerDay * step / 24 >= 26; })[0];
+    var days = [1, 2, 7, 14].filter(function (step) { return pixelsPerDay * step >= 88; })[0];
+    return { hours: hours || null, days: days || 28 };
+  }
+  function axisSettings(steps) {
+    return {
+      'xaxis.dtick': steps.days * DAY,
+      // a single day is labelled in the middle of its column, longer steps at the line they start on
+      'xaxis.ticklabelmode': steps.days === 1 ? 'period' : 'instant',
+      'xaxis.ticklabelstandoff': steps.hours ? 16 : 0,
+      'xaxis2.dtick': (steps.hours || 12) * HOUR,
+      'xaxis2.showticklabels': !!steps.hours,
+      'xaxis2.showgrid': !!steps.hours
+    };
+  }
+
   function buildTraces() {
-    return repos.map(function (repo) {
+    var traces = repos.map(function (repo) {
       return {
         type: 'scatter',
         mode: 'markers',
@@ -277,12 +298,18 @@
         }
       };
     });
+    // Plotly only draws an axis that some trace uses; this empty one carries the row of hours
+    traces.push({ type: 'scatter', mode: 'markers', x: [lastCommitTime], y: [null], xaxis: 'x2', hoverinfo: 'skip' });
+    return traces;
   }
 
   function buildLayout() {
     var minutes = minuteCategories();
     var ink = token('--chart-ink');
     var surface = token('--chart-surface');
+    var range = state.range || initialRange();
+    state.steps = axisSteps(range, Math.max(timeline.clientWidth - 100, 200));
+    var steps = axisSettings(state.steps);
     return {
       autosize: true,
       showlegend: false,  // the repository list beside the chart takes its place
@@ -291,11 +318,18 @@
       paper_bgcolor: surface,
       plot_bgcolor: surface,
       hovermode: 'closest',
+      // lower row: days
       xaxis: {
-        title: { text: 'Date', standoff: 15 },
-        range: initialRange(),
+        range: range,
+        tickmode: 'linear',
+        tick0: '2000-01-03',  // a Monday at midnight, so that weekly steps start on Mondays
+        dtick: steps['xaxis.dtick'],
+        ticklabelmode: steps['xaxis.ticklabelmode'],
+        ticklabelstandoff: steps['xaxis.ticklabelstandoff'],
         tickformat: '%b %d (%a)\n%Y',
         gridcolor: token('--chart-grid-x'),
+        // every midnight stays visible as a faint line when only some days are labelled
+        minor: { tick0: '2000-01-03', dtick: DAY, showgrid: true, gridcolor: token('--chart-grid-hour'), ticks: '' },
         linecolor: surface,
         zeroline: false,
         ticks: '',
@@ -307,6 +341,23 @@
           borderwidth: 1,
           thickness: 0.08
         }
+      },
+      // upper row: hours of the day, on a second axis that always shows the same range
+      xaxis2: {
+        overlaying: 'x',
+        matches: 'x',
+        side: 'bottom',
+        tickmode: 'linear',
+        tick0: '2000-01-03',
+        dtick: steps['xaxis2.dtick'],
+        showticklabels: steps['xaxis2.showticklabels'],
+        tickformat: '%H',
+        tickfont: { size: 10, color: token('--chart-ink-quiet') },
+        showgrid: steps['xaxis2.showgrid'],
+        gridcolor: token('--chart-grid-hour'),
+        zeroline: false,
+        showline: false,
+        ticks: ''
       },
       yaxis: {
         title: { text: 'Time of Day', standoff: 15 },
@@ -327,8 +378,11 @@
     return [normaliseTime(axis.range[0]), normaliseTime(axis.range[1])];
   }
 
+  // The first traces are the repositories, in order; the trace after them only carries an axis
+  var repoTraces = repos.map(function (repo) { return repo.index; });
+
   function applyVisibility() {
-    Plotly.restyle(timeline, { visible: repos.map(function (repo) { return !state.hidden[repo.index]; }) });
+    Plotly.restyle(timeline, { visible: repos.map(function (repo) { return !state.hidden[repo.index]; }) }, repoTraces);
   }
 
   // Dimming uses the traces' own opacity, which Plotly can change without recalculating anything
@@ -337,7 +391,7 @@
       opacity: repos.map(function (repo) {
         return state.highlight === null || state.highlight === repo.index ? 1 : DIMMED_OPACITY;
       })
-    });
+    }, repoTraces);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -1201,6 +1255,12 @@
     window.requestAnimationFrame(function () {
       updateQueued = false;
       var range = visibleRange();
+      // zooming or resizing changes how densely the axis can be labelled
+      var steps = axisSteps(range, timeline._fullLayout.xaxis._length);
+      if (steps.hours !== state.steps.hours || steps.days !== state.steps.days) {
+        state.steps = steps;
+        Plotly.relayout(timeline, axisSettings(steps));
+      }
       if (range[0] !== state.range[0] || range[1] !== state.range[1]) {
         state.range = range;
         render();
@@ -1238,6 +1298,14 @@
         viewport: [window.innerWidth, window.innerHeight]
       },
       yrange: timeline._fullLayout.yaxis.range,
+      steps: state.steps,
+      axis: {
+        dayStep: timeline.layout.xaxis.dtick / DAY,
+        dayLabels: timeline.layout.xaxis.ticklabelmode,
+        hourStep: timeline.layout.xaxis2.dtick / HOUR,
+        hoursShown: timeline.layout.xaxis2.showticklabels,
+        sameRange: JSON.stringify(timeline._fullLayout.xaxis2.range) === JSON.stringify(timeline._fullLayout.xaxis.range)
+      },
       crosshair: {
         hidden: crosshair.hidden,
         date: document.getElementById('crosshair-label-x').textContent,
