@@ -14,8 +14,43 @@
     <h1>Git Timeline</h1>
     <p id="subtitle"></p>
   </div>
+  <div class="filters">
+    <div id="presets" class="segmented" role="group" aria-label="Visible period"></div>
+  </div>
 </header>
 <main>
+  <section class="card tiles" aria-label="Summary of the visible period">
+    <div class="tile">
+      <div class="tile-label">Commits</div>
+      <div class="tile-value" id="tile-commits"></div>
+      <div class="tile-note" id="tile-commits-note"></div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">Active days</div>
+      <div class="tile-value" id="tile-days"></div>
+      <div class="tile-note">days with a commit</div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">Repositories</div>
+      <div class="tile-value" id="tile-repos"></div>
+      <div class="tile-note" id="tile-repos-note"></div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">Lines changed</div>
+      <div class="tile-value" id="tile-lines"></div>
+      <div class="tile-note">added and removed</div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">Typical day</div>
+      <div class="tile-value" id="tile-hours"></div>
+      <div class="tile-note">median first and last commit</div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">Pending</div>
+      <div class="tile-value" id="tile-pending"></div>
+      <div class="tile-note">uncommitted or unpushed work</div>
+    </div>
+  </section>
   <div class="workspace">
     <section class="card timeline-card" aria-label="Commit timeline">
       <div id="timeline"></div>

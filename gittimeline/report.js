@@ -234,10 +234,32 @@
     return commit.when > latest ? commit.when : latest;
   }, commits[0].when);
 
-  // The view opens on the most recent 8 days; the range slider reaches the rest
-  function initialRange() {
+  var firstCommitTime = commits.reduce(function (earliest, commit) {
+    return commit.when < earliest ? commit.when : earliest;
+  }, commits[0].when);
+
+  // Every preset ends one day after the latest commit and reaches back the given number of days
+  // from it. "7 days" is the view the report opens with; the range slider reaches the rest.
+  var PRESETS = [7, 14, 30].filter(function (days) { return days < meta.days; }).concat(['all']);
+  function presetRange(preset) {
     var end = toMs(lastCommitTime) + DAY;
-    return [fromMs(end - 8 * DAY), fromMs(end)];
+    if (preset === 'all') {
+      return [fromMs(toMs(firstCommitTime) - DAY / 2), fromMs(end)];
+    }
+    return [fromMs(end - (preset + 1) * DAY), fromMs(end)];
+  }
+  function initialRange() {
+    var asked = options.range === 'all' ? 'all' : +options.range;
+    return presetRange(PRESETS.indexOf(asked) >= 0 ? asked : 7);
+  }
+  function activePreset() {
+    var from = toMs(state.range[0]);
+    var to = toMs(state.range[1]);
+    var match = PRESETS.filter(function (preset) {
+      var range = presetRange(preset);
+      return Math.abs(toMs(range[0]) - from) < 60000 && Math.abs(toMs(range[1]) - to) < 60000;
+    });
+    return match.length ? match[0] : null;
   }
 
   function buildTraces() {
@@ -302,7 +324,8 @@
         linecolor: surface,
         zeroline: false,
         ticks: '',
-        automargin: true,
+        // the range slider reserves the room below the axis itself; reserving it twice leaves a gap
+        automargin: false,
         rangeslider: {
           visible: true,
           bgcolor: token('--chart-slider'),
@@ -362,6 +385,104 @@
         }
       });
       repo.inView = view;
+    });
+  }
+
+  function median(values) {
+    var sorted = values.slice().sort(function (a, b) { return a - b; });
+    var middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+  }
+  function clock(minutes) {
+    return pad(Math.floor(minutes / 60)) + ':' + pad(minutes % 60);
+  }
+
+  function summarise() {
+    var from = state.range[0];
+    var to = state.range[1];
+    var summary = {
+      commits: 0, insertions: 0, deletions: 0, repos: 0, activeDays: 0, daysInView: 0,
+      first: null, last: null, shown: 0, pending: 0
+    };
+    var days = {};
+    var touched = {};
+    commits.forEach(function (commit) {
+      if (state.hidden[commit.repo.index] || commit.when < from || commit.when > to) {
+        return;
+      }
+      summary.commits += 1;
+      summary.insertions += commit.insertions;
+      summary.deletions += commit.deletions;
+      touched[commit.repo.index] = true;
+      var day = commit.when.slice(0, 10);
+      var minute = +commit.when.slice(11, 13) * 60 + +commit.when.slice(14, 16);
+      if (!days[day]) {
+        days[day] = { first: minute, last: minute };
+      }
+      days[day].first = Math.min(days[day].first, minute);
+      days[day].last = Math.max(days[day].last, minute);
+    });
+    var active = Object.keys(days);
+    summary.activeDays = active.length;
+    summary.repos = Object.keys(touched).length;
+    if (active.length) {
+      summary.first = median(active.map(function (day) { return days[day].first; }));
+      summary.last = median(active.map(function (day) { return days[day].last; }));
+    }
+    // Calendar days in view, not counting days outside the scanned period
+    var periodEnd = toMs(meta.generated);
+    var start = Math.max(toMs(from), periodEnd - meta.days * DAY);
+    var end = Math.min(toMs(to), periodEnd);
+    summary.daysInView = end < start ? 0 : Math.floor(end / DAY) - Math.floor(start / DAY) + 1;
+    repos.forEach(function (repo) {
+      if (!state.hidden[repo.index]) {
+        summary.shown += 1;
+        summary.pending += repo.pending ? 1 : 0;
+      }
+    });
+    return summary;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Summary tiles and period buttons
+  // ---------------------------------------------------------------------------------------------
+  function setText(id, text) {
+    document.getElementById(id).textContent = text;
+  }
+
+  function renderTiles() {
+    var summary = summarise();
+    var hiddenCount = repos.length - summary.shown;
+    setText('tile-commits', formatNumber(summary.commits));
+    setText('tile-commits-note', summary.activeDays
+      ? (summary.commits / summary.activeDays).toFixed(1) + ' per active day'
+      : 'none in view');
+    setText('tile-days', summary.activeDays + ' of ' + summary.daysInView);
+    setText('tile-repos', String(summary.repos));
+    setText('tile-repos-note', 'of ' + summary.shown + (hiddenCount ? ' shown, ' + hiddenCount + ' hidden' : ' in this report'));
+    setText('tile-lines', '+' + formatNumber(summary.insertions) + ' −' + formatNumber(summary.deletions));
+    setText('tile-hours', summary.first === null ? '–' : clock(summary.first) + ' – ' + clock(summary.last));
+    setText('tile-pending', summary.pending + ' of ' + summary.shown);
+  }
+
+  var presetButtons = [];
+  function buildPresets() {
+    var holder = document.getElementById('presets');
+    PRESETS.forEach(function (preset) {
+      var button = element('button', '', preset === 'all' ? 'All' : preset + ' days');
+      button.type = 'button';
+      button.addEventListener('click', function () {
+        // the chart reports the new range back, which updates everything else
+        Plotly.relayout(timeline, { 'xaxis.range': presetRange(preset) });
+      });
+      holder.appendChild(button);
+      presetButtons.push({ preset: preset, button: button });
+    });
+  }
+  function renderPresets() {
+    var active = activePreset();
+    presetButtons.forEach(function (entry) {
+      entry.button.setAttribute('aria-pressed', entry.preset === active ? 'true' : 'false');
     });
   }
 
@@ -569,7 +690,7 @@
     sortSelect.addEventListener('change', function () {
       state.sort = sortSelect.value;
       writePreference('sort', state.sort);
-      renderRepoList();
+      render();
     });
     showAllButton.addEventListener('click', function () { setHidden({}); });
   }
@@ -590,6 +711,8 @@
   // ---------------------------------------------------------------------------------------------
   function render() {
     refreshSelection();
+    renderPresets();
+    renderTiles();
     renderRepoList();
     if ('dump' in options) {
       writeDump();
@@ -634,6 +757,13 @@
       tickvals: timeline.layout.yaxis.tickvals,
       showlegend: timeline.layout.showlegend,
       sort: state.sort,
+      preset: activePreset(),
+      presets: presetButtons.map(function (entry) { return entry.button.textContent; }),
+      tiles: ['commits', 'commits-note', 'days', 'repos', 'repos-note', 'lines', 'hours', 'pending'].reduce(
+        function (tiles, name) {
+          tiles[name] = document.getElementById('tile-' + name).textContent;
+          return tiles;
+        }, {}),
       hidden: Object.keys(state.hidden).map(Number).sort(function (a, b) { return a - b; }),
       rows: Array.prototype.map.call(repoList.querySelectorAll('.repo-row'), function (button) {
         return {
@@ -676,8 +806,29 @@
     }
   }
 
+  // "act" in the address replays interactions (act=click:3;sort:name;preset:all), for automated checks
+  function replayActions() {
+    (options.act || '').split(';').filter(Boolean).forEach(function (action) {
+      var kind = action.split(':')[0];
+      var value = action.split(':')[1];
+      if (kind === 'click') {
+        rows[+value].button.click();
+      } else if (kind === 'dblclick') {
+        rows[+value].button.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      } else if (kind === 'sort') {
+        sortSelect.value = value;
+        sortSelect.dispatchEvent(new Event('change'));
+      } else if (kind === 'preset') {
+        presetButtons.filter(function (entry) { return String(entry.preset) === value; })[0].button.click();
+      } else if (kind === 'showall') {
+        showAllButton.click();
+      }
+    });
+  }
+
   readInitialState();
   describePeriod();
+  buildPresets();
   rows = repos.map(buildRow);
   wireRepoList();
   Plotly.newPlot(timeline, buildTraces(), buildLayout(), { responsive: true, displaylogo: false }).then(function () {
@@ -687,6 +838,7 @@
     }
     timeline.on('plotly_relayout', onRangeChange);
     render();
+    replayActions();
     root.setAttribute('data-ready', '1');
   });
 })();

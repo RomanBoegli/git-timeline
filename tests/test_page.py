@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import pytest
@@ -186,6 +187,95 @@ def test_hiding_and_highlighting(load, payload):
 
     _dom, only = load("only=3")
     assert [trace["visible"] for trace in only["traces"]] == [i == 3 for i in range(len(payload["repos"]))]
+
+
+def half_up(value):
+    return math.floor(value + 0.5)
+
+
+def median(values):
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else half_up((ordered[middle - 1] + ordered[middle]) / 2)
+
+
+def clock(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def expected_tiles(payload, start, end, hidden=()):
+    """What the summary tiles must show for the visible range and the repositories switched on."""
+    rows = [row for row in payload["commits"] if row[0] not in hidden and start <= row[1] <= end]
+    days = {}
+    for row in rows:
+        minute = int(row[1][11:13]) * 60 + int(row[1][14:16])
+        first, last = days.get(row[1][:10], (minute, minute))
+        days[row[1][:10]] = (min(first, minute), max(last, minute))
+    parse = lambda text: datetime.strptime(text, "%Y-%m-%d %H:%M:%S")  # noqa: E731
+    generated = parse(payload["meta"]["generated"])
+    low = max(parse(start), generated - timedelta(days=payload["meta"]["days"]))
+    high = min(parse(end), generated)
+    days_in_view = 0 if high < low else (high.date() - low.date()).days + 1
+    shown = [repo for index, repo in enumerate(payload["repos"]) if index not in hidden]
+    per_day = Decimal(len(rows)) / Decimal(len(days)) if days else None
+    return {
+        "commits": f"{len(rows):,}",
+        "commits-note": f"{per_day.quantize(Decimal('0.1'), ROUND_HALF_UP)} per active day" if days else "none in view",
+        "days": f"{len(days)} of {days_in_view}",
+        "repos": str(len({row[0] for row in rows})),
+        "repos-note": f"of {len(shown)} shown, {len(hidden)} hidden" if hidden else f"of {len(shown)} in this report",
+        "lines": f"+{sum(row[5] for row in rows):,} −{sum(row[6] for row in rows):,}",
+        "hours": f"{clock(median([d[0] for d in days.values()]))} – {clock(median([d[1] for d in days.values()]))}" if days else "–",
+        "pending": f"{sum(repo['pending'] for repo in shown)} of {len(shown)}",
+    }
+
+
+@pytest.mark.parametrize("options, hidden", [
+    ("", ()),
+    ("range=all", ()),
+    ("range=14&hide=1,4", (1, 4)),
+    ("only=7", tuple(i for i in range(14) if i != 7)),
+])
+def test_tiles_describe_the_selection(load, payload, options, hidden):
+    _dom, dump = load(options)
+    assert dump["hidden"] == list(hidden)
+    assert dump["tiles"] == expected_tiles(payload, *dump["range"], hidden=hidden)
+
+
+def test_period_buttons(load, payload):
+    _dom, opened = load()
+    assert opened["presets"] == ["7 days", "14 days", "30 days", "All"]
+    assert opened["preset"] == 7
+
+    _dom, everything = load("act=preset:all")
+    assert everything["preset"] == "all"
+    first, last = min(row[1] for row in payload["commits"]), max(row[1] for row in payload["commits"])
+    assert everything["range"][0] < first and everything["range"][1] > last
+    assert everything["tiles"]["commits"] == f"{len(payload['commits']):,}"
+    assert everything["tiles"] == expected_tiles(payload, *everything["range"])
+    # the list's counts follow the visible period too
+    counts = {row["index"]: row["count"] for row in everything["rows"]}
+    assert counts == {s["index"]: f"{s['total_count']:,}" for s in view_stats(payload, *everything["range"])}
+
+    _dom, month = load("range=30")
+    assert month["preset"] == 30
+
+
+def test_clicking_rows(load, payload):
+    everyone = list(range(len(payload["repos"])))
+    _dom, toggled = load("act=click:3;click:5;click:3")
+    assert toggled["hidden"] == [5]
+    assert toggled["tiles"] == expected_tiles(payload, *toggled["range"], hidden=(5,))
+
+    _dom, isolated = load("act=click:3;dblclick:5")
+    assert isolated["hidden"] == [i for i in everyone if i != 5]
+
+    _dom, restored = load("act=dblclick:5;dblclick:5")
+    assert restored["hidden"] == []
+
+    _dom, shown = load("act=click:2;click:9;showall;sort:name")
+    assert shown["hidden"] == [] and shown["sort"] == "name"
+    assert [row["index"] for row in shown["rows"]] == everyone
 
 
 def test_text_from_repositories_never_becomes_markup(load):
