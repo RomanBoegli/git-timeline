@@ -215,7 +215,7 @@ def expected_tiles(payload, start, end, hidden=()):
     generated = parse(payload["meta"]["generated"])
     low = max(parse(start), generated - timedelta(days=payload["meta"]["days"]))
     high = min(parse(end), generated)
-    days_in_view = 0 if high < low else (high.date() - low.date()).days + 1
+    days_in_view = 0 if high <= low else ((high - timedelta(seconds=1)).date() - low.date()).days + 1
     shown = [repo for index, repo in enumerate(payload["repos"]) if index not in hidden]
     per_day = Decimal(len(rows)) / Decimal(len(days)) if days else None
     return {
@@ -276,6 +276,56 @@ def test_clicking_rows(load, payload):
     _dom, shown = load("act=click:2;click:9;showall;sort:name")
     assert shown["hidden"] == [] and shown["sort"] == "name"
     assert [row["index"] for row in shown["rows"]] == everyone
+
+
+def test_commits_per_day(load, payload):
+    _dom, dump = load("hide=2")
+    generated = datetime.strptime(payload["meta"]["generated"], "%Y-%m-%d %H:%M:%S")
+    days = [(generated - timedelta(days=back)).strftime("%Y-%m-%d") for back in range(payload["meta"]["days"], -1, -1)]
+    assert dump["daily"]["days"] == days
+    counts = {day: 0 for day in days}
+    for row in payload["commits"]:
+        if row[0] != 2:
+            counts[row[1][:10]] += 1
+    assert dump["daily"]["counts"] == [counts[day] for day in days]
+    start, end = dump["range"]
+    assert dump["daily"]["emphasised"] == [f"{day} 23:59:59" >= start and f"{day} 00:00:00" < end for day in days]
+    assert any(dump["daily"]["emphasised"]) and not all(dump["daily"]["emphasised"])
+
+
+def test_choosing_a_day_zooms_the_timeline(load, payload):
+    latest = datetime.strptime(max(row[1] for row in payload["commits"])[:10], "%Y-%m-%d")
+    day = (latest - timedelta(days=3)).strftime("%Y-%m-%d")
+    following = (latest - timedelta(days=2)).strftime("%Y-%m-%d")
+    _dom, dump = load(f"act=day:{day}")
+    assert dump["range"] == [f"{day} 00:00:00", f"{following} 00:00:00"]
+    assert dump["preset"] is None
+    assert dump["tiles"]["commits"] == str(sum(row[1].startswith(day) for row in payload["commits"]))
+    assert dump["tiles"]["days"] == "1 of 1"
+    assert dump["daily"]["emphasised"] == [candidate == day for candidate in dump["daily"]["days"]]
+
+
+@pytest.mark.parametrize("options, hidden", [("", ()), ("range=all&hide=0,7", (0, 7))])
+def test_weekday_by_hour(load, payload, options, hidden):
+    _dom, dump = load(options)
+    start, end = dump["range"]
+    first_hour, last_hour = payload["meta"]["startHour"], payload["meta"]["endHour"]
+    counts = [[0] * (last_hour - first_hour + 1) for _ in range(7)]
+    for row in payload["commits"]:
+        if row[0] not in hidden and start <= row[1] <= end:
+            when = datetime.strptime(row[1], "%Y-%m-%d %H:%M:%S")
+            counts[when.weekday()][when.hour - first_hour] += 1
+    assert dump["heat"]["counts"] == counts
+    busiest = max(max(row) for row in counts)
+    levels = [[0 if count == 0 else max(1, math.ceil(count / busiest * 7)) for count in row] for row in counts]
+    assert dump["heat"]["levels"] == levels
+    assert sum(map(sum, counts)) == int(dump["tiles"]["commits"].replace(",", ""))
+    weekday, hour = next((w, h) for w, row in enumerate(counts) for h, count in enumerate(row) if count == busiest)
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    plural = "commit" if busiest == 1 else "commits"
+    assert dump["heat"]["note"] == f"Busiest: {names[weekday]} {first_hour + hour:02d}:00, {busiest} {plural}"
+    first = counts[0][0]
+    assert dump["heat"]["firstCell"] == f"Mon {first_hour:02d}:00–{first_hour + 1:02d}:00: {first} commit{'' if first == 1 else 's'}"
 
 
 def test_text_from_repositories_never_becomes_markup(load):

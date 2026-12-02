@@ -433,7 +433,8 @@
     var periodEnd = toMs(meta.generated);
     var start = Math.max(toMs(from), periodEnd - meta.days * DAY);
     var end = Math.min(toMs(to), periodEnd);
-    summary.daysInView = end < start ? 0 : Math.floor(end / DAY) - Math.floor(start / DAY) + 1;
+    // a range that ends exactly at midnight does not reach into the next day
+    summary.daysInView = end <= start ? 0 : Math.floor((end - 1000) / DAY) - Math.floor(start / DAY) + 1;
     repos.forEach(function (repo) {
       if (!state.hidden[repo.index]) {
         summary.shown += 1;
@@ -463,6 +464,166 @@
     setText('tile-lines', '+' + formatNumber(summary.insertions) + ' −' + formatNumber(summary.deletions));
     setText('tile-hours', summary.first === null ? '–' : clock(summary.first) + ' – ' + clock(summary.last));
     setText('tile-pending', summary.pending + ' of ' + summary.shown);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Commits per day: the whole scanned period, with the visible window emphasised
+  // ---------------------------------------------------------------------------------------------
+  var daily = document.getElementById('daily');
+  var periodDays = (function () {
+    var days = [];
+    var end = Math.floor(toMs(meta.generated) / DAY);
+    var start = Math.floor((toMs(meta.generated) - meta.days * DAY) / DAY);
+    for (var day = start; day <= end; day += 1) {
+      days.push(fromMs(day * DAY).slice(0, 10));
+    }
+    return days;
+  })();
+
+  function dailyCounts() {
+    var counts = {};
+    commits.forEach(function (commit) {
+      if (!state.hidden[commit.repo.index]) {
+        var day = commit.when.slice(0, 10);
+        counts[day] = (counts[day] || 0) + 1;
+      }
+    });
+    return periodDays.map(function (day) { return counts[day] || 0; });
+  }
+  function dayInView(day) {
+    return day + ' 23:59:59' >= state.range[0] && day + ' 00:00:00' < state.range[1];
+  }
+  function zoomToDay(day) {
+    Plotly.relayout(timeline, { 'xaxis.range': [day + ' 00:00:00', fromMs(toMs(day) + DAY)] });
+  }
+
+  var dailyReady = false;
+  function renderDaily() {
+    var ink = token('--chart-ink');
+    var surface = token('--chart-surface');
+    var trace = {
+      type: 'bar',
+      // noon, so that a bar covers its own day on the date axis
+      x: periodDays.map(function (day) { return day + ' 12:00:00'; }),
+      y: dailyCounts(),
+      marker: {
+        color: periodDays.map(function (day) {
+          return dayInView(day) ? token('--chart-bar') : token('--chart-bar-muted');
+        })
+      },
+      hovertemplate: '%{x|%a, %b %d}<br><b>%{y}</b> commits<extra></extra>'
+    };
+    var layout = {
+      autosize: true,
+      showlegend: false,
+      dragmode: false,
+      bargap: 0.18,
+      barcornerradius: 3,
+      margin: { l: 34, r: 6, t: 6, b: 26 },
+      font: { color: ink, size: 11 },
+      paper_bgcolor: surface,
+      plot_bgcolor: surface,
+      hovermode: 'closest',
+      hoverlabel: {
+        bgcolor: token('--chart-hover-surface'),
+        bordercolor: token('--chart-hover-border'),
+        font: { color: token('--chart-hover-ink'), size: 12 }
+      },
+      xaxis: { type: 'date', tickformat: '%b %d', fixedrange: true, showgrid: false, ticks: '', linecolor: token('--chart-grid-x') },
+      yaxis: { rangemode: 'tozero', fixedrange: true, gridcolor: token('--chart-grid-y'), zeroline: false, ticks: '', nticks: 5 }
+    };
+    Plotly.react(daily, [trace], layout, { responsive: true, displayModeBar: false });
+    if (!dailyReady) {
+      dailyReady = true;
+      daily.on('plotly_click', function (event) {
+        zoomToDay(event.points[0].x.slice(0, 10));
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Weekday by hour: when in the week the commits of the selection happen
+  // ---------------------------------------------------------------------------------------------
+  var WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  var heatmap = document.getElementById('heatmap');
+  var heatCells = [];
+
+  function weekdayOf(when) {
+    return (new Date(toMs(when.slice(0, 10))).getUTCDay() + 6) % 7;  // Monday first
+  }
+
+  function buildHeatmap() {
+    var head = element('tr');
+    head.appendChild(element('th'));
+    for (var hour = meta.startHour; hour <= meta.endHour; hour += 1) {
+      var label = element('th', '', pad(hour));
+      label.scope = 'col';
+      head.appendChild(label);
+    }
+    var thead = element('thead');
+    thead.appendChild(head);
+    heatmap.appendChild(thead);
+    var body = element('tbody');
+    WEEKDAYS.forEach(function (weekday) {
+      var row = element('tr');
+      var name = element('th', '', weekday);
+      name.scope = 'row';
+      row.appendChild(name);
+      var cells = [];
+      for (var hour = meta.startHour; hour <= meta.endHour; hour += 1) {
+        var cell = element('td');
+        cell.appendChild(element('span', 'sr-only'));
+        row.appendChild(cell);
+        cells.push(cell);
+      }
+      heatCells.push(cells);
+      body.appendChild(row);
+    });
+    heatmap.appendChild(body);
+  }
+
+  function heatCounts() {
+    var hours = meta.endHour - meta.startHour + 1;
+    var counts = WEEKDAYS.map(function () {
+      return Array.apply(null, Array(hours)).map(function () { return 0; });
+    });
+    commits.forEach(function (commit) {
+      if (state.hidden[commit.repo.index] || commit.when < state.range[0] || commit.when > state.range[1]) {
+        return;
+      }
+      var hour = +commit.when.slice(11, 13) - meta.startHour;
+      if (hour >= 0 && hour < hours) {
+        counts[weekdayOf(commit.when)][hour] += 1;
+      }
+    });
+    return counts;
+  }
+
+  function renderHeatmap() {
+    var counts = heatCounts();
+    var busiest = { count: 0, weekday: 0, hour: 0 };
+    counts.forEach(function (row, weekday) {
+      row.forEach(function (count, hour) {
+        if (count > busiest.count) {
+          busiest = { count: count, weekday: weekday, hour: hour };
+        }
+      });
+    });
+    counts.forEach(function (row, weekday) {
+      row.forEach(function (count, index) {
+        var cell = heatCells[weekday][index];
+        var hour = meta.startHour + index;
+        var text = WEEKDAYS[weekday] + ' ' + pad(hour) + ':00–' + pad((hour + 1) % 24) + ':00: ' + plural(count, 'commit');
+        // seven steps relative to the busiest hour; an empty hour keeps the neutral cell
+        var level = count === 0 ? 0 : Math.max(1, Math.ceil(count / busiest.count * 7));
+        cell.className = level ? 'heat-' + level : '';
+        cell.title = text;
+        cell.firstChild.textContent = text;
+      });
+    });
+    setText('heatmap-note', busiest.count
+      ? 'Busiest: ' + WEEKDAYS[busiest.weekday] + ' ' + pad(meta.startHour + busiest.hour) + ':00, ' + plural(busiest.count, 'commit')
+      : 'No commits in view');
   }
 
   var presetButtons = [];
@@ -714,6 +875,8 @@
     renderPresets();
     renderTiles();
     renderRepoList();
+    renderDaily();
+    renderHeatmap();
     if ('dump' in options) {
       writeDump();
     }
@@ -765,6 +928,19 @@
           return tiles;
         }, {}),
       hidden: Object.keys(state.hidden).map(Number).sort(function (a, b) { return a - b; }),
+      daily: {
+        days: periodDays,
+        counts: daily.data[0].y,
+        emphasised: daily.data[0].marker.color.map(function (colour) { return colour === token('--chart-bar'); })
+      },
+      heat: {
+        counts: heatCounts(),
+        levels: heatCells.map(function (cells) {
+          return cells.map(function (cell) { return +(cell.className.replace('heat-', '') || 0); });
+        }),
+        note: document.getElementById('heatmap-note').textContent,
+        firstCell: heatCells[0][0].title
+      },
       rows: Array.prototype.map.call(repoList.querySelectorAll('.repo-row'), function (button) {
         return {
           index: +button.getAttribute('data-index'),
@@ -822,6 +998,8 @@
         presetButtons.filter(function (entry) { return String(entry.preset) === value; })[0].button.click();
       } else if (kind === 'showall') {
         showAllButton.click();
+      } else if (kind === 'day') {
+        zoomToDay(value);
       }
     });
   }
@@ -829,6 +1007,7 @@
   readInitialState();
   describePeriod();
   buildPresets();
+  buildHeatmap();
   rows = repos.map(buildRow);
   wireRepoList();
   Plotly.newPlot(timeline, buildTraces(), buildLayout(), { responsive: true, displaylogo: false }).then(function () {

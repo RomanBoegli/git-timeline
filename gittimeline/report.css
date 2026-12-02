@@ -24,6 +24,17 @@
   --chart-hover-surface: rgba(255, 255, 255, 0.98);
   --chart-hover-border: #4b5563;
   --chart-hover-ink: #111827;
+  --chart-bar: #2a78d6;
+  --chart-bar-muted: #cbd5e1;
+  /* One hue from light to dark: more commits, darker cell */
+  --heat-0: #f1f3f5;
+  --heat-1: #cde2fb;
+  --heat-2: #9ec5f4;
+  --heat-3: #6da7ec;
+  --heat-4: #3987e5;
+  --heat-5: #256abf;
+  --heat-6: #184f95;
+  --heat-7: #0d366b;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --timeline-height: clamp(420px, 70vh, 900px);
 }
@@ -208,7 +219,60 @@ h2 { margin: 0; font-size: 14px; font-weight: 650; }
 
 .panel-hint { margin: 0; padding: 0 8px; color: var(--ink-3); font-size: 12px; }
 
+/* Below the first screen: two small charts side by side */
+.insights {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+.chart-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px 12px; }
+
+.card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+
+.card-note { margin: 0; color: var(--ink-3); font-size: 12.5px; }
+
+#daily { width: 100%; height: 230px; }
+#daily .barlayer path { cursor: pointer; }
+
+/* Weekday by hour. A real table, so it can be read without seeing the colours. */
+.heatmap {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 2px;
+  table-layout: fixed;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.heatmap th { padding: 0; font-weight: 400; text-align: center; }
+.heatmap th[scope="row"] { width: 34px; text-align: left; }
+.heatmap td { height: 24px; padding: 0; border-radius: 3px; background: var(--heat-0); }
+.heatmap td:hover { outline: 2px solid var(--ink-2); outline-offset: -1px; }
+
+.heat-1 { background: var(--heat-1) !important; }
+.heat-2 { background: var(--heat-2) !important; }
+.heat-3 { background: var(--heat-3) !important; }
+.heat-4 { background: var(--heat-4) !important; }
+.heat-5 { background: var(--heat-5) !important; }
+.heat-6 { background: var(--heat-6) !important; }
+.heat-7 { background: var(--heat-7) !important; }
+
+.heat-legend { display: flex; align-items: center; justify-content: flex-end; gap: 3px; color: var(--ink-3); font-size: 11.5px; }
+.heat-legend span { padding: 0 4px; }
+.heat-legend i { width: 14px; height: 14px; border-radius: 3px; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 @media (max-width: 900px) {
-  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .workspace, .insights { grid-template-columns: minmax(0, 1fr); }
   .repo-panel { max-height: 420px; }
 }

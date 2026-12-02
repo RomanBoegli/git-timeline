@@ -74,6 +74,27 @@
       <p class="panel-hint">Click to hide or show, double-click to show only one.</p>
     </aside>
   </div>
+  <div class="insights">
+    <section class="card chart-card" aria-labelledby="daily-title">
+      <div class="card-head">
+        <h2 id="daily-title">Commits per day</h2>
+        <p class="card-note">Whole period, the visible window is highlighted. Click a day to zoom in.</p>
+      </div>
+      <div id="daily"></div>
+    </section>
+    <section class="card chart-card" aria-labelledby="heatmap-title">
+      <div class="card-head">
+        <h2 id="heatmap-title">When commits happen</h2>
+        <p class="card-note" id="heatmap-note"></p>
+      </div>
+      <table id="heatmap" class="heatmap"></table>
+      <div class="heat-legend" aria-hidden="true">
+        <span>fewer</span>
+        <i class="heat-1"></i><i class="heat-2"></i><i class="heat-3"></i><i class="heat-4"></i><i class="heat-5"></i><i class="heat-6"></i><i class="heat-7"></i>
+        <span>more</span>
+      </div>
+    </section>
+  </div>
 </main>
 <script type="application/json" id="payload">{{payload}}</script>
 {{plotly}}
