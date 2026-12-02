@@ -17,6 +17,7 @@
   var payload = JSON.parse(document.getElementById('payload').textContent);
   var meta = payload.meta;
   var DAY = 86400000;
+  var SVG_NS = 'http://www.w3.org/2000/svg';
   var SYMBOLS = ['circle', 'square', 'diamond', 'cross', 'x', 'triangle-up'];
   // 8 hues in 3 tones. A repository keeps its slot between runs, so slot order must never change.
   var PALETTE = {
@@ -26,6 +27,12 @@
       '#7eace8', '#feb397', '#92d9b6', '#fece8c', '#fec3d6', '#71ad6c', '#918fe3', '#fb9992'
     ]
   };
+  var MARKER_OPACITY = 0.68;
+  var DIMMED_OPACITY = 0.12;
+  var SORTS = ['recent', 'name', 'commits', 'lines', 'pending'];
+
+  // What the reader has chosen. "range" is the part of the timeline that is visible.
+  var state = { hidden: {}, sort: 'recent', highlight: null, range: null };
 
   // ---------------------------------------------------------------------------------------------
   // Data. Times are local wall-clock strings ("YYYY-MM-DD HH:MM:SS") and are never given to Date
@@ -42,7 +49,9 @@
       branches: repo.branches,
       pending: repo.pending,
       colour: repo.colour,
-      commits: []
+      commits: [],
+      total: { count: 0, lines: 0, last: '' },
+      inView: { count: 0, lines: 0, last: '' }
     };
   });
   var commits = payload.commits.map(function (row) {
@@ -62,6 +71,15 @@
     commit.repo.commits.push(commit);
     return commit;
   });
+  repos.forEach(function (repo) {
+    repo.commits.forEach(function (commit) {
+      repo.total.count += 1;
+      repo.total.lines += commit.lines;
+      if (commit.when > repo.total.last) {
+        repo.total.last = commit.when;
+      }
+    });
+  });
 
   function pad(value) {
     return value < 10 ? '0' + value : String(value);
@@ -78,6 +96,18 @@
     var d = new Date(ms);
     return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) + ' ' +
       pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
+  }
+  // Plotly reports axis ranges as "2026-12-01", "2026-12-01 08:30", with fractions, or as a number
+  function normaliseTime(value) {
+    if (typeof value === 'number') {
+      return fromMs(value);
+    }
+    var text = String(value).replace('T', ' ').slice(0, 19);
+    return text + '0000-01-01 00:00:00'.slice(text.length);
+  }
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function shortDateTime(text) {
+    return MONTHS[+text.slice(5, 7) - 1] + ' ' + (+text.slice(8, 10)) + ', ' + text.slice(11, 16);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -96,6 +126,9 @@
   function formatNumber(value) {
     return value.toLocaleString('en-US');
   }
+  function plural(count, word) {
+    return formatNumber(count) + ' ' + word + (count === 1 ? '' : 's');
+  }
   function changeText(commit) {
     if (commit.merge) {
       return 'merge commit';
@@ -106,11 +139,49 @@
   function repoTitle(repo) {
     return (repo.pending ? '* ' : '') + repo.label;
   }
+  function element(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined) {
+      node.textContent = text;
+    }
+    return node;
+  }
 
   // Marker diameter in pixels: grows with the order of magnitude of the changed lines
   function markerSize(lines) {
     return 7 + 3.5 * Math.min(Math.log10(1 + lines), 4);
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // Preferences survive in the browser where that is possible; the page works the same without
+  // ---------------------------------------------------------------------------------------------
+  function readPreference(name) {
+    try {
+      return window.localStorage.getItem('git-timeline:' + name);
+    } catch (error) {
+      return null;
+    }
+  }
+  function writePreference(name, value) {
+    try {
+      window.localStorage.setItem('git-timeline:' + name, value);
+    } catch (error) {
+      // private windows and some file:// setups refuse storage
+    }
+  }
+  // Options in the address (#name=value&...), used for links and automated checks
+  function readOptions() {
+    var options = {};
+    location.hash.replace(/^#/, '').split('&').filter(Boolean).forEach(function (part) {
+      var pieces = part.split('=');
+      options[decodeURIComponent(pieces[0])] = decodeURIComponent(pieces.slice(1).join('=') || '');
+    });
+    return options;
+  }
+  var options = readOptions();
 
   // ---------------------------------------------------------------------------------------------
   // Theme: colours live in CSS custom properties; Plotly needs them as plain values
@@ -121,6 +192,9 @@
   function repoColour(repo) {
     var colours = PALETTE.light;
     return colours[repo.colour % colours.length];
+  }
+  function repoSymbol(repo) {
+    return SYMBOLS[repo.folderIndex % SYMBOLS.length];
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -156,12 +230,13 @@
     return { all: all, hours: hours };
   }
 
+  var lastCommitTime = commits.reduce(function (latest, commit) {
+    return commit.when > latest ? commit.when : latest;
+  }, commits[0].when);
+
   // The view opens on the most recent 8 days; the range slider reaches the rest
   function initialRange() {
-    var last = commits.reduce(function (latest, commit) {
-      return commit.when > latest ? commit.when : latest;
-    }, commits[0].when);
-    var end = toMs(last) + DAY;
+    var end = toMs(lastCommitTime) + DAY;
     return [fromMs(end - 8 * DAY), fromMs(end)];
   }
 
@@ -172,6 +247,7 @@
         type: 'scatter',
         mode: 'markers',
         name: escapeForPlotly(repoTitle(repo) + ' (' + repo.branches.join(', ') + ')'),
+        visible: !state.hidden[repo.index],
         // The full timestamp is used on purpose: within a day, commits drift to the right as time passes
         x: repo.commits.map(function (commit) { return commit.when; }),
         y: repo.commits.map(function (commit) { return commit.when.slice(11, 16); }),
@@ -188,12 +264,12 @@
         hovertemplate: HOVER_TEMPLATE,
         marker: {
           color: repoColour(repo),
-          symbol: SYMBOLS[repo.folderIndex % SYMBOLS.length],
+          symbol: repoSymbol(repo),
           // The sizes are pixel diameters, independent of the other commits
           size: repo.commits.map(function (commit) { return markerSize(commit.lines); }),
           sizemode: 'diameter',
           sizeref: 1,
-          opacity: 0.68,
+          opacity: MARKER_OPACITY,
           line: { color: token('--chart-outline'), width: 1.25 }
         }
       };
@@ -206,6 +282,7 @@
     var surface = token('--chart-surface');
     return {
       autosize: true,
+      showlegend: false,  // the repository list beside the chart takes its place
       margin: { l: 72, r: 28, t: 24, b: 8 },
       font: { color: ink },
       paper_bgcolor: surface,
@@ -216,13 +293,6 @@
         bordercolor: token('--chart-hover-border'),
         align: 'left',
         font: { color: token('--chart-hover-ink'), size: 13, family: 'Arial, sans-serif' }
-      },
-      legend: {
-        title: { text: 'Repository' },
-        orientation: 'v',
-        itemsizing: 'constant',
-        tracegroupgap: 0,
-        font: { size: 12 }
       },
       xaxis: {
         title: { text: 'Date', standoff: 15 },
@@ -255,11 +325,260 @@
     };
   }
 
+  function visibleRange() {
+    var axis = (timeline._fullLayout || timeline.layout).xaxis;
+    return [normaliseTime(axis.range[0]), normaliseTime(axis.range[1])];
+  }
+
+  function applyVisibility() {
+    Plotly.restyle(timeline, { visible: repos.map(function (repo) { return !state.hidden[repo.index]; }) });
+  }
+
+  // Dimming uses the traces' own opacity, which Plotly can change without recalculating anything
+  function applyHighlight() {
+    Plotly.restyle(timeline, {
+      opacity: repos.map(function (repo) {
+        return state.highlight === null || state.highlight === repo.index ? 1 : DIMMED_OPACITY;
+      })
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The selection: the dates visible in the timeline plus the repositories that are switched on.
+  // Every number on the page describes the selection.
+  // ---------------------------------------------------------------------------------------------
+  function refreshSelection() {
+    var from = state.range[0];
+    var to = state.range[1];
+    repos.forEach(function (repo) {
+      var view = { count: 0, lines: 0, last: '' };
+      repo.commits.forEach(function (commit) {
+        if (commit.when >= from && commit.when <= to) {
+          view.count += 1;
+          view.lines += commit.lines;
+          if (commit.when > view.last) {
+            view.last = commit.when;
+          }
+        }
+      });
+      repo.inView = view;
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Repository list (replaces the chart's legend)
+  // ---------------------------------------------------------------------------------------------
+  var repoList = document.getElementById('repo-list');
+  var sortSelect = document.getElementById('repo-sort');
+  var showAllButton = document.getElementById('show-all');
+  var rows = [];
+
+  function byLabel(a, b) {
+    return a.label.localeCompare(b.label, 'en', { numeric: true, sensitivity: 'base' }) || a.index - b.index;
+  }
+  function byRecent(a, b) {
+    // latest commit in view first; repositories without one follow, most recently active first
+    if (a.inView.last !== b.inView.last) {
+      return a.inView.last < b.inView.last ? 1 : -1;
+    }
+    if (a.total.last !== b.total.last) {
+      return a.total.last < b.total.last ? 1 : -1;
+    }
+    return byLabel(a, b);
+  }
+  var COMPARE = {
+    recent: byRecent,
+    name: byLabel,
+    commits: function (a, b) {
+      return b.inView.count - a.inView.count || b.total.count - a.total.count || byLabel(a, b);
+    },
+    lines: function (a, b) {
+      return b.inView.lines - a.inView.lines || b.total.lines - a.total.lines || byLabel(a, b);
+    },
+    pending: function (a, b) {
+      return (b.pending ? 1 : 0) - (a.pending ? 1 : 0) || byRecent(a, b);
+    }
+  };
+
+  // The same shapes Plotly draws, so a row can be matched to its markers at a glance
+  function swatch(repo) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'repo-swatch');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    var shapes = {
+      'circle': ['circle', { cx: 8, cy: 8, r: 5.5 }],
+      'square': ['rect', { x: 2.75, y: 2.75, width: 10.5, height: 10.5 }],
+      'diamond': ['path', { d: 'M8 1.5 14.5 8 8 14.5 1.5 8Z' }],
+      'cross': ['path', { d: 'M6 2h4v4h4v4h-4v4H6v-4H2V6h4Z' }],
+      'x': ['path', { d: 'M6 2h4v4h4v4h-4v4H6v-4H2V6h4Z', transform: 'rotate(45 8 8)' }],
+      'triangle-up': ['path', { d: 'M8 2 14.5 13.5h-13Z' }]
+    };
+    var shape = shapes[repoSymbol(repo)];
+    var mark = document.createElementNS(SVG_NS, shape[0]);
+    Object.keys(shape[1]).forEach(function (name) {
+      mark.setAttribute(name, shape[1][name]);
+    });
+    mark.setAttribute('fill', repoColour(repo));
+    mark.setAttribute('fill-opacity', MARKER_OPACITY);
+    mark.setAttribute('stroke', token('--chart-outline'));
+    mark.setAttribute('stroke-opacity', MARKER_OPACITY);
+    mark.setAttribute('stroke-width', '1.25');
+    svg.appendChild(mark);
+    return svg;
+  }
+
+  function buildRow(repo) {
+    var item = element('li');
+    var button = element('button', 'repo-row');
+    button.type = 'button';
+    button.setAttribute('data-index', String(repo.index));
+
+    var text = element('span', 'repo-text');
+    text.appendChild(element('span', 'repo-folder', repo.folder + '/'));
+    text.appendChild(element('span', 'repo-name', repo.name));
+    var shown = repo.branches.slice(0, 3).join(', ') + (repo.branches.length > 3 ? ', +' + (repo.branches.length - 3) : '');
+    text.appendChild(document.createTextNode(' '));
+    text.appendChild(element('span', 'repo-branches', '(' + shown + ')'));
+
+    var side = element('span', 'repo-side');
+    if (repo.pending) {
+      var badge = element('span', 'badge', 'pending');
+      badge.title = 'Uncommitted changes or unpushed commits';
+      side.appendChild(badge);
+    }
+    var count = element('span', 'repo-commit-count');
+    side.appendChild(count);
+
+    button.appendChild(swatch(repo));
+    button.appendChild(text);
+    button.appendChild(side);
+    item.appendChild(button);
+    return { repo: repo, item: item, button: button, count: count };
+  }
+
+  function renderRepoList() {
+    var ordered = repos.slice().sort(COMPARE[state.sort]);
+    ordered.forEach(function (repo) {
+      var row = rows[repo.index];
+      var hidden = !!state.hidden[repo.index];
+      row.button.classList.toggle('is-hidden', hidden);
+      row.button.classList.toggle('is-quiet', repo.inView.count === 0);
+      row.button.classList.toggle('is-highlighted', state.highlight === repo.index);
+      row.button.setAttribute('aria-pressed', hidden ? 'false' : 'true');
+      row.count.textContent = formatNumber(repo.inView.count);
+      row.button.title =
+        repo.label + ' (' + repo.branches.join(', ') + ')\n' +
+        plural(repo.inView.count, 'commit') + ' in view, ' + formatNumber(repo.total.count) + ' in the whole period\n' +
+        'Last commit: ' + shortDateTime(repo.total.last) +
+        (repo.pending ? '\nHas uncommitted changes or unpushed commits' : '') +
+        (hidden ? '\nHidden' : '');
+    });
+    var outOfOrder = ordered.some(function (repo, position) {
+      return repoList.children[position] !== rows[repo.index].item;
+    });
+    if (outOfOrder) {
+      var focused = document.activeElement;
+      // appending an existing row moves it, so appending all rows in order sorts the list
+      ordered.forEach(function (repo) { repoList.appendChild(rows[repo.index].item); });
+      if (focused && repoList.contains(focused)) {
+        focused.focus();
+      }
+    }
+    var hiddenCount = Object.keys(state.hidden).length;
+    document.getElementById('repo-count').textContent =
+      hiddenCount ? (repos.length - hiddenCount) + ' of ' + repos.length : String(repos.length);
+    showAllButton.hidden = hiddenCount === 0;
+  }
+
+  function rowIndex(event) {
+    var button = event.target.closest ? event.target.closest('.repo-row') : null;
+    return button ? +button.getAttribute('data-index') : null;
+  }
+
+  function setHidden(hidden) {
+    state.hidden = hidden;
+    applyVisibility();
+    render();
+  }
+  function toggleRepo(index) {
+    var hidden = Object.assign({}, state.hidden);
+    if (hidden[index]) {
+      delete hidden[index];
+    } else {
+      hidden[index] = true;
+    }
+    setHidden(hidden);
+  }
+  function isolateRepo(index) {
+    var onlyThisOne = !state.hidden[index] && Object.keys(state.hidden).length === repos.length - 1;
+    var hidden = {};
+    if (!onlyThisOne) {
+      repos.forEach(function (repo) {
+        if (repo.index !== index) {
+          hidden[repo.index] = true;
+        }
+      });
+    }
+    setHidden(hidden);
+  }
+
+  var highlightTimer = null;
+  function setHighlight(index) {
+    window.clearTimeout(highlightTimer);
+    // a short pause, so moving the pointer across the list does not flash every repository
+    highlightTimer = window.setTimeout(function () {
+      if (state.highlight !== index) {
+        state.highlight = index;
+        applyHighlight();
+        rows.forEach(function (row) {
+          row.button.classList.toggle('is-highlighted', index === row.repo.index);
+        });
+      }
+    }, index === null ? 0 : 80);
+  }
+
+  function wireRepoList() {
+    repoList.addEventListener('click', function (event) {
+      var index = rowIndex(event);
+      if (index !== null) {
+        toggleRepo(index);
+      }
+    });
+    // A double click arrives after two clicks that cancel each other out
+    repoList.addEventListener('dblclick', function (event) {
+      var index = rowIndex(event);
+      if (index !== null) {
+        isolateRepo(index);
+      }
+    });
+    repoList.addEventListener('pointerover', function (event) {
+      var index = rowIndex(event);
+      if (index !== null) {
+        setHighlight(index);
+      }
+    });
+    repoList.addEventListener('pointerleave', function () { setHighlight(null); });
+    repoList.addEventListener('focusin', function (event) {
+      var index = rowIndex(event);
+      if (index !== null) {
+        setHighlight(index);
+      }
+    });
+    repoList.addEventListener('focusout', function () { setHighlight(null); });
+    sortSelect.addEventListener('change', function () {
+      state.sort = sortSelect.value;
+      writePreference('sort', state.sort);
+      renderRepoList();
+    });
+    showAllButton.addEventListener('click', function () { setHidden({}); });
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Header
   // ---------------------------------------------------------------------------------------------
   function describePeriod() {
-    var text = 'last ' + meta.days + (meta.days === 1 ? ' day' : ' days');
+    var text = 'last ' + plural(meta.days, 'day');
     if (meta.demo) {
       text += ' · sample data';
     }
@@ -267,17 +586,34 @@
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Options in the address (#name=value&...). "dump" makes the page describe what it drew.
+  // Drawing
   // ---------------------------------------------------------------------------------------------
-  function readOptions() {
-    var options = {};
-    location.hash.replace(/^#/, '').split('&').filter(Boolean).forEach(function (part) {
-      var pieces = part.split('=');
-      options[decodeURIComponent(pieces[0])] = decodeURIComponent(pieces.slice(1).join('=') || '');
-    });
-    return options;
+  function render() {
+    refreshSelection();
+    renderRepoList();
+    if ('dump' in options) {
+      writeDump();
+    }
   }
 
+  // The range slider reports every animation frame while it is dragged; one update per frame is enough
+  var updateQueued = false;
+  function onRangeChange() {
+    if (updateQueued) {
+      return;
+    }
+    updateQueued = true;
+    window.requestAnimationFrame(function () {
+      updateQueued = false;
+      var range = visibleRange();
+      if (range[0] !== state.range[0] || range[1] !== state.range[1]) {
+        state.range = range;
+        render();
+      }
+    });
+  }
+
+  // "dump" in the address makes the page describe what it drew, for automated checks
   function writeDump() {
     var summary = {
       traces: timeline.data.map(function (trace) {
@@ -289,12 +625,25 @@
           symbol: trace.marker.symbol,
           colour: trace.marker.color,
           customdata: trace.customdata,
-          visible: trace.visible === undefined ? true : trace.visible
+          visible: trace.visible === undefined ? true : trace.visible,
+          opacity: trace.opacity === undefined ? 1 : trace.opacity
         };
       }),
-      range: timeline.layout.xaxis.range,
+      range: state.range,
       categories: timeline.layout.yaxis.categoryarray.length,
-      tickvals: timeline.layout.yaxis.tickvals
+      tickvals: timeline.layout.yaxis.tickvals,
+      showlegend: timeline.layout.showlegend,
+      sort: state.sort,
+      hidden: Object.keys(state.hidden).map(Number).sort(function (a, b) { return a - b; }),
+      rows: Array.prototype.map.call(repoList.querySelectorAll('.repo-row'), function (button) {
+        return {
+          index: +button.getAttribute('data-index'),
+          text: button.querySelector('.repo-text').textContent,
+          count: button.querySelector('.repo-commit-count').textContent,
+          pending: !!button.querySelector('.badge'),
+          pressed: button.getAttribute('aria-pressed')
+        };
+      })
     };
     var holder = document.getElementById('dump') || document.createElement('script');
     holder.id = 'dump';
@@ -303,12 +652,41 @@
     document.body.appendChild(holder);
   }
 
-  var options = readOptions();
-  describePeriod();
-  Plotly.newPlot(timeline, buildTraces(), buildLayout(), { responsive: true, displaylogo: false }).then(function () {
-    if ('dump' in options) {
-      writeDump();
+  function readInitialState() {
+    var sort = options.sort || readPreference('sort');
+    if (SORTS.indexOf(sort) >= 0) {
+      state.sort = sort;
     }
+    sortSelect.value = state.sort;
+    if (options.only !== undefined && repos[+options.only]) {
+      repos.forEach(function (repo) {
+        if (repo.index !== +options.only) {
+          state.hidden[repo.index] = true;
+        }
+      });
+    } else if (options.hide) {
+      options.hide.split(',').forEach(function (value) {
+        if (repos[+value]) {
+          state.hidden[+value] = true;
+        }
+      });
+    }
+    if (options.highlight !== undefined && repos[+options.highlight]) {
+      state.highlight = +options.highlight;
+    }
+  }
+
+  readInitialState();
+  describePeriod();
+  rows = repos.map(buildRow);
+  wireRepoList();
+  Plotly.newPlot(timeline, buildTraces(), buildLayout(), { responsive: true, displaylogo: false }).then(function () {
+    state.range = visibleRange();
+    if (state.highlight !== null) {
+      applyHighlight();
+    }
+    timeline.on('plotly_relayout', onRangeChange);
+    render();
     root.setAttribute('data-ready', '1');
   });
 })();

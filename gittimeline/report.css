@@ -1,14 +1,17 @@
-/* Layout: a slim header, then the timeline as the main element; everything sits on cards. */
+/* Layout: a slim header, then the timeline with the repository list beside it; everything sits on cards. */
 :root {
   color-scheme: light;
   --page: #f3f5f8;
   --surface: #ffffff;
+  --surface-hover: #f3f5f8;
   --ink: #111827;
   --ink-2: #4b5563;
   --ink-3: #6b7280;
   --line: #e5e7eb;
   --line-strong: #cbd5e1;
   --accent: #2a78d6;
+  --pending-ink: #92400e;
+  --pending-surface: #fef3c7;
   /* Chart chrome; Plotly cannot read custom properties, so the script passes these on as values */
   --chart-surface: #ffffff;
   --chart-ink: #4b5563;
@@ -21,6 +24,7 @@
   --chart-hover-border: #4b5563;
   --chart-hover-ink: #111827;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --timeline-height: clamp(420px, 70vh, 900px);
 }
 
 * { box-sizing: border-box; }
@@ -39,6 +43,12 @@ body {
 
 main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
+button, select { font: inherit; color: inherit; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.quiet { color: var(--ink-3); font-weight: 400; }
+
 .page-header {
   display: flex;
   flex-wrap: wrap;
@@ -51,6 +61,8 @@ main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
 h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
 
+h2 { margin: 0; font-size: 14px; font-weight: 650; }
+
 #subtitle { margin: 0; color: var(--ink-3); font-size: 13px; }
 
 .card {
@@ -60,6 +72,97 @@ h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
   min-width: 0;
 }
 
+/* Timeline and repository list side by side; the list moves below on narrow windows */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  gap: 12px;
+  align-items: start;
+}
+
 .timeline-card { padding: 4px 4px 0; overflow: hidden; }
 
-#timeline { width: 100%; height: clamp(420px, 78vh, 1000px); }
+#timeline { width: 100%; height: var(--timeline-height); }
+
+.repo-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 8px 10px;
+  max-height: calc(var(--timeline-height) + 6px);
+}
+
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 8px; }
+
+.link-button {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+}
+.link-button:hover { text-decoration: underline; }
+
+.sort-control { display: flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--ink-3); font-size: 13px; }
+
+.sort-control select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.repo-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1; }
+
+.repo-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  line-height: 1.35;
+}
+.repo-row:hover, .repo-row.is-highlighted { background: var(--surface-hover); }
+
+.repo-swatch { width: 16px; height: 16px; margin-top: 1px; overflow: visible; }
+
+.repo-text { min-width: 0; overflow-wrap: anywhere; }
+.repo-folder { color: var(--ink-3); }
+.repo-name { font-weight: 550; }
+.repo-branches { color: var(--ink-3); font-size: 12.5px; }
+
+.repo-side { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.repo-commit-count { color: var(--ink-2); font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
+
+.badge {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--pending-surface);
+  color: var(--pending-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+}
+
+/* A repository without commits in view steps back; a hidden one is struck through */
+.repo-row.is-quiet .repo-name, .repo-row.is-quiet .repo-folder, .repo-row.is-quiet .repo-commit-count { color: var(--ink-3); font-weight: 400; }
+.repo-row.is-hidden .repo-text { text-decoration: line-through; color: var(--ink-3); }
+.repo-row.is-hidden .repo-name, .repo-row.is-hidden .repo-folder { color: var(--ink-3); font-weight: 400; }
+.repo-row.is-hidden .repo-swatch { opacity: 0.35; }
+
+.panel-hint { margin: 0; padding: 0 8px; color: var(--ink-3); font-size: 12px; }
+
+@media (max-width: 900px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .repo-panel { max-height: 420px; }
+}

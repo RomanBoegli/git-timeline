@@ -115,6 +115,79 @@ def test_timeline_opens_on_the_latest_eight_days(load, payload):
     assert dump["tickvals"] == [f"{hour:02d}:00" for hour in range(5, 24)]
 
 
+def view_stats(payload, start, end):
+    """Per repository: commits, lines and latest commit inside [start, end], and over the whole period."""
+    stats = []
+    for index, repo in enumerate(payload["repos"]):
+        rows = [row for row in payload["commits"] if row[0] == index]
+        seen = [row for row in rows if start <= row[1] <= end]
+        stats.append({
+            "index": index,
+            "label": repo_label(payload, repo),
+            "pending": repo["pending"],
+            "count": len(seen),
+            "lines": sum(row[5] + row[6] for row in seen),
+            "last": max((row[1] for row in seen), default=""),
+            "total_count": len(rows),
+            "total_lines": sum(row[5] + row[6] for row in rows),
+            "total_last": max(row[1] for row in rows),
+        })
+    return stats
+
+
+def descending(text):
+    """Sort key that orders strings from high to low."""
+    return [-ord(character) for character in text] + [0]
+
+
+def recent_key(stat):
+    return (descending(stat["last"]) if stat["last"] else [1], descending(stat["total_last"]), stat["label"])
+
+
+SORT_KEYS = {
+    "recent": recent_key,
+    "name": lambda stat: stat["label"],
+    "commits": lambda stat: (-stat["count"], -stat["total_count"], stat["label"]),
+    "lines": lambda stat: (-stat["lines"], -stat["total_lines"], stat["label"]),
+    "pending": lambda stat: (not stat["pending"], recent_key(stat)),
+}
+
+
+def test_repository_list_replaces_the_legend(load, payload):
+    _dom, dump = load()
+    assert dump["showlegend"] is False
+    assert dump["sort"] == "recent"
+    rows = {row["index"]: row for row in dump["rows"]}
+    stats = view_stats(payload, *dump["range"])
+    for index, repo in enumerate(payload["repos"]):
+        branches = repo["branches"][:3]
+        extra = f", +{len(repo['branches']) - 3}" if len(repo["branches"]) > 3 else ""
+        assert rows[index]["text"] == f"{repo_label(payload, repo)} ({', '.join(branches)}{extra})"
+        assert rows[index]["pending"] is repo["pending"]
+        assert rows[index]["count"] == f"{stats[index]['count']:,}"
+        assert rows[index]["pressed"] == "true"
+
+
+@pytest.mark.parametrize("sort", ["recent", "name", "commits", "lines", "pending"])
+def test_sort_orders(load, payload, sort):
+    _dom, dump = load(f"sort={sort}")
+    assert dump["sort"] == sort
+    expected = [stat["index"] for stat in sorted(view_stats(payload, *dump["range"]), key=SORT_KEYS[sort])]
+    assert [row["index"] for row in dump["rows"]] == expected
+
+
+def test_hiding_and_highlighting(load, payload):
+    _dom, dump = load("hide=1,4&highlight=2")
+    assert dump["hidden"] == [1, 4]
+    assert [trace["visible"] for trace in dump["traces"]] == [i not in (1, 4) for i in range(len(payload["repos"]))]
+    assert [trace["opacity"] for trace in dump["traces"]] == [1 if i == 2 else 0.12 for i in range(len(payload["repos"]))]
+    pressed = {row["index"]: row["pressed"] for row in dump["rows"]}
+    assert pressed[1] == pressed[4] == "false" and pressed[0] == "true"
+
+    _dom, only = load("only=3")
+    assert [trace["visible"] for trace in only["traces"]] == [i == 3 for i in range(len(payload["repos"]))]
+
+
 def test_text_from_repositories_never_becomes_markup(load):
     dom, dump = load()
     messages = [data[4] for trace in dump["traces"] for data in trace["customdata"]]

@@ -16,9 +16,29 @@
   </div>
 </header>
 <main>
-  <section class="card timeline-card" aria-label="Commit timeline">
-    <div id="timeline"></div>
-  </section>
+  <div class="workspace">
+    <section class="card timeline-card" aria-label="Commit timeline">
+      <div id="timeline"></div>
+    </section>
+    <aside class="card repo-panel" aria-label="Repositories">
+      <div class="panel-head">
+        <h2>Repositories <span id="repo-count" class="quiet"></span></h2>
+        <button type="button" id="show-all" class="link-button" hidden>Show all</button>
+      </div>
+      <label class="sort-control" for="repo-sort">
+        <span>Sort by</span>
+        <select id="repo-sort">
+          <option value="recent">Most recent commit</option>
+          <option value="name">Name</option>
+          <option value="commits">Most commits</option>
+          <option value="lines">Most changed lines</option>
+          <option value="pending">Pending changes first</option>
+        </select>
+      </label>
+      <ul id="repo-list" class="repo-list"></ul>
+      <p class="panel-hint">Click to hide or show, double-click to show only one.</p>
+    </aside>
+  </div>
 </main>
 <script type="application/json" id="payload">{{payload}}</script>
 {{plotly}}
