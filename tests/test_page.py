@@ -231,7 +231,7 @@ DARK_PALETTE = [
     "#8fbefb", "#f6a486", "#8bcbac", "#eec28a", "#f49eb7", "#89d083", "#c6c3fe", "#feb4b1",
 ]
 LIGHT = {"page": "rgb(243, 245, 248)", "chart": "#ffffff", "outline": "#000000", "palette": LIGHT_PALETTE}
-DARK = {"page": "rgb(14, 17, 22)", "chart": "#161a21", "outline": "#0e1116", "palette": DARK_PALETTE}
+DARK = {"page": "rgb(30, 35, 43)", "chart": "#272d37", "outline": "#14181d", "palette": DARK_PALETTE}
 
 
 def assert_theme(dump, payload, expected):
