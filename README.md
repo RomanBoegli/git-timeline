@@ -133,11 +133,14 @@ generates and opens the report from [Alfred](https://www.alfredapp.com/)
 1. Clone this repository, create its `config.json` and install uv as described
    above.
 2. Download the workflow file and double-click it to import it into Alfred.
-3. Pick your clone as the *Repository folder* in the workflow's configuration.
+3. Pick your clone of this repository as the *git-timeline folder* in the
+   workflow's configuration. The repositories to scan are not set there; they
+   are listed in `config.json`.
 
 Then type `gittimeline` in Alfred. A notification tells you that the timeline
 is being generated, then the report opens in your browser. If something is
-missing or the run fails, the notification says what.
+missing or the run fails, the notification says what. The report file is
+`commit_history_timeline.html` in the repository folder.
 
 ## Development
 
@@ -150,5 +153,5 @@ the sample report in headless Chrome to check what the page draws; the browser
 tests are skipped when no Chrome or Chromium is installed.
 
 Python collects the commits and writes them as JSON into the page
-(`gittimeline/report.html`, `report.css`, `report.js`), which draws everything
+(`src/gittimeline/report.html`, `report.css`, `report.js`), which draws everything
 itself with [Plotly](https://plotly.com/javascript/). There is no build step.

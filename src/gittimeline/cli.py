@@ -31,7 +31,7 @@ def find_config(explicit_path=None):
         Path.cwd() / CONFIG_NAME,
         Path.home() / ".config" / "git-timeline" / CONFIG_NAME,
     ]
-    clone_dir = Path(__file__).resolve().parent.parent
+    clone_dir = Path(__file__).resolve().parents[2]  # this file is src/gittimeline/cli.py
     if (clone_dir / "config.json.template").is_file():  # Running from a clone of the repository
         candidates.append(clone_dir / CONFIG_NAME)
     for candidate in candidates:

@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -51,6 +52,20 @@ def test_config_lookup(tmp_path, monkeypatch):
     (tmp_path / "broken.json").write_text("{nope")
     with pytest.raises(cli.ConfigError):
         cli.load_config(tmp_path / "broken.json")
+
+
+def test_config_lookup_falls_back_to_the_clone(tmp_path, monkeypatch):
+    clone = Path(__file__).resolve().parent.parent
+    if clone not in Path(cli.__file__).resolve().parents:
+        pytest.skip("the package is not running from the clone")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    try:
+        found = cli.find_config()
+    except cli.ConfigError as error:  # a clone without its own config.json
+        assert str(clone / "config.json") in str(error)
+    else:
+        assert found == clone / "config.json"
 
 
 def test_demo_data_is_deterministic_and_respects_hours():
