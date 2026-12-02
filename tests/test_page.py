@@ -52,15 +52,15 @@ def load(payload, tmp_path_factory):
     report.write_report(payload, page, use_cdn=False)
     cache = {}
 
-    def open_page(options="", size="1600,1000"):
-        key = (options, size)
+    def open_page(options="", size="1600,1000", flags=()):
+        key = (options, size, tuple(flags))
         if key not in cache:
             address = page.as_uri() + "#" + "&".join(filter(None, [options, "dump"]))
             # a fresh browser profile each time, so remembered preferences cannot leak between checks
             result = subprocess.run(
                 [CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
                  f"--user-data-dir={folder / f'profile-{len(cache)}'}", f"--window-size={size}",
-                 "--virtual-time-budget=8000", "--dump-dom", address],
+                 "--virtual-time-budget=8000", *flags, "--dump-dom", address],
                 capture_output=True, text=True, timeout=120,
             )
             dom = result.stdout
@@ -218,6 +218,69 @@ def test_repository_list_fits_its_names_and_can_be_resized(load):
 
     _dom, given = load("panel=500")
     assert given["panel"]["width"] == 500
+
+
+LIGHT_PALETTE = [
+    "#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948",
+    "#03478f", "#a73b04", "#00764f", "#a97204", "#aa4c71", "#014b01", "#381b95", "#a10f1c",
+    "#7eace8", "#feb397", "#92d9b6", "#fece8c", "#fec3d6", "#71ad6c", "#918fe3", "#fb9992",
+]
+DARK_PALETTE = [
+    "#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9", "#e66767",
+    "#1d66b9", "#ae3c03", "#017954", "#9e6700", "#aa3462", "#067d06", "#7065be", "#ba4a4b",
+    "#8fbefb", "#f6a486", "#8bcbac", "#eec28a", "#f49eb7", "#89d083", "#c6c3fe", "#feb4b1",
+]
+LIGHT = {"page": "rgb(243, 245, 248)", "chart": "#ffffff", "outline": "#000000", "palette": LIGHT_PALETTE}
+DARK = {"page": "rgb(14, 17, 22)", "chart": "#161a21", "outline": "#0e1116", "palette": DARK_PALETTE}
+
+
+def assert_theme(dump, payload, expected):
+    theme = dump["theme"]
+    assert theme["page"] == expected["page"]
+    assert theme["chart"] == expected["chart"] and theme["outline"] == expected["outline"]
+    colours = [expected["palette"][repo["colour"]] for repo in payload["repos"]]
+    assert theme["swatches"] == colours
+    assert [trace["colour"] for trace in dump["traces"]] == colours
+    assert theme["bars"] > 0  # the bars of the visible window carry the theme's accent
+
+
+def test_light_and_dark_theme(load, payload):
+    _dom, default = load()
+    assert default["theme"]["choice"] == "auto" and default["theme"]["attribute"] is None
+    assert default["theme"]["pressed"] == ["Auto"]
+    assert_theme(default, payload, LIGHT)  # the test browser's system setting is light
+
+    _dom, dark = load("theme=dark")
+    assert dark["theme"]["attribute"] == "dark" and dark["theme"]["pressed"] == ["Dark"]
+    assert_theme(dark, payload, DARK)
+    assert dark["tiles"] == default["tiles"] and dark["range"] == default["range"]
+
+    _dom, light = load("theme=light")
+    assert light["theme"]["attribute"] == "light"
+    assert_theme(light, payload, LIGHT)
+
+
+def test_switching_the_theme_keeps_the_view(load, payload):
+    _dom, before = load("range=14&hide=2&highlight=5")
+    _dom, after = load("range=14&hide=2&highlight=5&act=theme:dark")
+    assert_theme(after, payload, DARK)
+    assert after["theme"]["choice"] == "dark" and after["theme"]["pressed"] == ["Dark"]
+    for key in ("range", "preset", "hidden", "tiles", "steps"):
+        assert after[key] == before[key]
+    assert [trace["visible"] for trace in after["traces"]] == [trace["visible"] for trace in before["traces"]]
+    assert [trace["opacity"] for trace in after["traces"]] == [trace["opacity"] for trace in before["traces"]]
+    assert [trace["x"] for trace in after["traces"]] == [trace["x"] for trace in before["traces"]]
+
+
+def test_auto_follows_a_dark_system(load, payload):
+    _dom, dump = load(flags=("--force-dark-mode",))
+    if dump["theme"]["active"] != "dark":
+        pytest.skip("this browser does not report a dark system setting when asked to")
+    assert dump["theme"]["choice"] == "auto" and dump["theme"]["attribute"] is None
+    assert_theme(dump, payload, DARK)
+    # an explicit choice wins over the system
+    _dom, light = load("theme=light", flags=("--force-dark-mode",))
+    assert_theme(light, payload, LIGHT)
 
 
 def test_no_hover_card_without_hovering(load):

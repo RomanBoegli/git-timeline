@@ -26,14 +26,19 @@
       '#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948',
       '#03478f', '#a73b04', '#00764f', '#a97204', '#aa4c71', '#014b01', '#381b95', '#a10f1c',
       '#7eace8', '#feb397', '#92d9b6', '#fece8c', '#fec3d6', '#71ad6c', '#918fe3', '#fb9992'
+    ],
+    // the same hues, stepped for a dark surface
+    dark: [
+      '#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9', '#e66767',
+      '#1d66b9', '#ae3c03', '#017954', '#9e6700', '#aa3462', '#067d06', '#7065be', '#ba4a4b',
+      '#8fbefb', '#f6a486', '#8bcbac', '#eec28a', '#f49eb7', '#89d083', '#c6c3fe', '#feb4b1'
     ]
   };
-  var MARKER_OPACITY = 0.68;
   var DIMMED_OPACITY = 0.12;
   var SORTS = ['recent', 'name', 'commits', 'lines', 'pending'];
 
   // What the reader has chosen. "range" is the part of the timeline that is visible.
-  var state = { hidden: {}, sort: 'recent', highlight: null, range: null, query: '' };
+  var state = { hidden: {}, sort: 'recent', highlight: null, range: null, query: '', theme: 'auto' };
 
   // ---------------------------------------------------------------------------------------------
   // Data. Times are local wall-clock strings ("YYYY-MM-DD HH:MM:SS") and are never given to Date
@@ -190,9 +195,28 @@
   function token(name) {
     return getComputedStyle(root).getPropertyValue(name).trim();
   }
+  // "auto" follows the system setting, also when that changes while the page is open
+  var systemDark = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function activeTheme() {
+    if (state.theme === 'auto') {
+      return systemDark && systemDark.matches ? 'dark' : 'light';
+    }
+    return state.theme;
+  }
+  function markTheme() {
+    if (state.theme === 'auto') {
+      root.removeAttribute('data-theme');
+    } else {
+      root.setAttribute('data-theme', state.theme);
+    }
+  }
   function repoColour(repo) {
-    var colours = PALETTE.light;
+    var colours = PALETTE[activeTheme()];
     return colours[repo.colour % colours.length];
+  }
+  // Markers are slightly see-through, so that overlapping commits stay visible
+  function markerOpacity() {
+    return +token('--chart-marker-opacity') || 0.68;
   }
   function repoSymbol(repo) {
     return SYMBOLS[repo.folderIndex % SYMBOLS.length];
@@ -293,7 +317,7 @@
           size: repo.commits.map(function (commit) { return markerSize(commit.lines); }),
           sizemode: 'diameter',
           sizeref: 1,
-          opacity: MARKER_OPACITY,
+          opacity: markerOpacity(),
           line: { color: token('--chart-outline'), width: 1.25 }
         }
       };
@@ -308,7 +332,9 @@
     var ink = token('--chart-ink');
     var surface = token('--chart-surface');
     var range = state.range || initialRange();
-    state.steps = axisSteps(range, Math.max(timeline.clientWidth - 100, 200));
+    // before the first drawing the plot's width is not known yet: the container minus the margins
+    var plotWidth = timeline._fullLayout ? timeline._fullLayout.xaxis._length : Math.max(timeline.clientWidth - 100, 200);
+    state.steps = axisSteps(range, plotWidth);
     var steps = axisSettings(state.steps);
     return {
       autosize: true,
@@ -1044,9 +1070,9 @@
       mark.setAttribute(name, shape[1][name]);
     });
     mark.setAttribute('fill', repoColour(repo));
-    mark.setAttribute('fill-opacity', MARKER_OPACITY);
+    mark.setAttribute('fill-opacity', markerOpacity());
     mark.setAttribute('stroke', token('--chart-outline'));
-    mark.setAttribute('stroke-opacity', MARKER_OPACITY);
+    mark.setAttribute('stroke-opacity', markerOpacity());
     mark.setAttribute('stroke-width', '1.25');
     svg.appendChild(mark);
     return svg;
@@ -1074,11 +1100,12 @@
     var count = element('span', 'repo-commit-count');
     side.appendChild(count);
 
-    button.appendChild(swatch(repo));
+    var mark = swatch(repo);
+    button.appendChild(mark);
     button.appendChild(text);
     button.appendChild(side);
     item.appendChild(button);
-    return { repo: repo, item: item, button: button, count: count };
+    return { repo: repo, item: item, button: button, count: count, swatch: mark };
   }
 
   function renderRepoList() {
@@ -1276,6 +1303,65 @@
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Theme switch. Colours that were handed to Plotly as values have to be handed over again.
+  // ---------------------------------------------------------------------------------------------
+  var themeButtons = Array.prototype.slice.call(document.querySelectorAll('[data-theme-choice]'));
+
+  function renderThemeButtons() {
+    themeButtons.forEach(function (button) {
+      button.setAttribute('aria-pressed', button.getAttribute('data-theme-choice') === state.theme ? 'true' : 'false');
+    });
+  }
+
+  function redrawForTheme() {
+    if (!timeline.data) {
+      return;  // nothing drawn yet: the first drawing uses the right colours anyway
+    }
+    rows.forEach(function (row) {
+      var fresh = swatch(row.repo);
+      row.button.replaceChild(fresh, row.swatch);
+      row.swatch = fresh;
+    });
+    tip.hidden = true;
+    ring.hidden = true;
+    Plotly.react(timeline, buildTraces(), buildLayout()).then(function () {
+      if (state.highlight !== null) {
+        applyHighlight();
+      }
+      render();
+    });
+  }
+
+  function chooseTheme(theme) {
+    state.theme = theme;
+    writePreference('theme', theme);
+    markTheme();
+    renderThemeButtons();
+    redrawForTheme();
+  }
+
+  function wireThemes() {
+    renderThemeButtons();
+    themeButtons.forEach(function (button) {
+      button.addEventListener('click', function () {
+        chooseTheme(button.getAttribute('data-theme-choice'));
+      });
+    });
+    if (systemDark) {
+      var follow = function () {
+        if (state.theme === 'auto') {
+          redrawForTheme();
+        }
+      };
+      if (systemDark.addEventListener) {
+        systemDark.addEventListener('change', follow);
+      } else if (systemDark.addListener) {
+        systemDark.addListener(follow);  // older Safari
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Header
   // ---------------------------------------------------------------------------------------------
   function describePeriod() {
@@ -1366,6 +1452,20 @@
         viewport: [window.innerWidth, window.innerHeight]
       },
       yrange: timeline._fullLayout.yaxis.range,
+      theme: {
+        choice: state.theme,
+        active: activeTheme(),
+        attribute: root.getAttribute('data-theme'),
+        pressed: themeButtons.filter(function (button) { return button.getAttribute('aria-pressed') === 'true'; })
+          .map(function (button) { return button.textContent; }),
+        page: getComputedStyle(document.body).backgroundColor,
+        ink: getComputedStyle(document.body).color,
+        chart: timeline.layout.paper_bgcolor,
+        outline: timeline.data[0].marker.line.color,
+        swatches: rows.map(function (row) { return row.swatch.firstChild.getAttribute('fill'); }),
+        bar: token('--chart-bar'),
+        bars: daily.data[0].marker.color.filter(function (colour) { return colour === token('--chart-bar'); }).length
+      },
       panel: {
         width: panelWidth,
         actual: document.querySelector('.repo-panel').getBoundingClientRect().width,
@@ -1479,6 +1579,11 @@
     if (options.q) {
       state.query = options.q.trim().toLowerCase();
     }
+    var theme = options.theme || readPreference('theme');
+    if (theme === 'light' || theme === 'dark' || theme === 'auto') {
+      state.theme = theme;
+    }
+    markTheme();
     if (+options.height > 0) {
       // a fixed chart height, for screenshots that must not depend on the window
       root.style.setProperty('--timeline-height', +options.height + 'px');
@@ -1518,6 +1623,8 @@
         commitSearch.dispatchEvent(new Event('input'));
       } else if (kind === 'more') {
         commitMore.click();
+      } else if (kind === 'theme') {
+        themeButtons.filter(function (button) { return button.getAttribute('data-theme-choice') === value; })[0].click();
       } else if (kind === 'key') {
         splitter.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true }));
       } else if (kind === 'fit') {
@@ -1554,6 +1661,7 @@
   wireRepoList();
   wireSplitter();  // before the chart is drawn, so that it is drawn at its final width
   wireCommitList();
+  wireThemes();
   Plotly.newPlot(timeline, buildTraces(), buildLayout(), { displaylogo: false }).then(function () {
     state.range = visibleRange();
     if (state.highlight !== null) {
