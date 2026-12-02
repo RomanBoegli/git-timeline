@@ -56,9 +56,10 @@ def load(payload, tmp_path_factory):
         key = (options, size)
         if key not in cache:
             address = page.as_uri() + "#" + "&".join(filter(None, [options, "dump"]))
+            # a fresh browser profile each time, so remembered preferences cannot leak between checks
             result = subprocess.run(
                 [CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
-                 f"--user-data-dir={folder / 'profile'}", f"--window-size={size}",
+                 f"--user-data-dir={folder / f'profile-{len(cache)}'}", f"--window-size={size}",
                  "--virtual-time-budget=8000", "--dump-dom", address],
                 capture_output=True, text=True, timeout=120,
             )
@@ -186,6 +187,37 @@ def test_default_view_labels_every_day_and_every_sixth_hour(load):
     _dom, zoomed = load("act=preset:30")
     assert zoomed["steps"] == month["steps"]
     assert zoomed["axis"] == month["axis"]
+
+
+def test_repository_list_fits_its_names_and_can_be_resized(load):
+    _dom, dump = load()
+    panel = dump["panel"]
+    # opened at the width that fits the longest name: every row on one line, nothing cut off
+    assert panel["width"] == panel["fitted"] == pytest.approx(panel["actual"], abs=1)
+    assert len(set(panel["rowHeights"])) == 1 and panel["cutOff"] == 0
+    assert panel["svg"] == pytest.approx(panel["chart"], abs=1)
+
+    _dom, wider = load("act=key:ArrowLeft;key:ArrowLeft")
+    assert wider["panel"]["width"] == panel["width"] + 48
+    assert wider["panel"]["actual"] == pytest.approx(panel["actual"] + 48, abs=1)
+    # the timeline gives up the room and is redrawn at its new width
+    assert wider["panel"]["chart"] == pytest.approx(panel["chart"] - 48, abs=1)
+    assert wider["panel"]["svg"] == pytest.approx(wider["panel"]["chart"], abs=1)
+    assert wider["plot"]["width"] == pytest.approx(dump["plot"]["width"] - 48, abs=1)
+
+    _dom, narrow = load("act=key:End")
+    assert narrow["panel"]["width"] == 220 and narrow["panel"]["cutOff"] > 0
+    assert len(set(narrow["panel"]["rowHeights"])) == 1  # still one line each, cut with an ellipsis
+
+    _dom, widest = load("act=key:Home")
+    assert widest["panel"]["width"] == widest["panel"]["max"]
+    assert widest["panel"]["chart"] >= 420
+
+    _dom, refit = load("panel=500&act=fit")
+    assert refit["panel"]["width"] == refit["panel"]["fitted"]
+
+    _dom, given = load("panel=500")
+    assert given["panel"]["width"] == 500
 
 
 def test_no_hover_card_without_hovering(load):

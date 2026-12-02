@@ -1199,6 +1199,83 @@
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Divider between the timeline and the repository list
+  // ---------------------------------------------------------------------------------------------
+  var workspace = document.querySelector('.workspace');
+  var splitter = document.getElementById('splitter');
+  var PANEL_MIN = 220;
+  var panelWidth = 340;
+
+  function panelMax() {
+    // the timeline keeps at least 420 pixels
+    return Math.max(PANEL_MIN, Math.min(900, workspace.clientWidth - 12 - 420));
+  }
+  function setPanelWidth(width) {
+    panelWidth = Math.round(Math.min(Math.max(width, PANEL_MIN), panelMax()));
+    workspace.style.setProperty('--panel-width', panelWidth + 'px');
+    splitter.setAttribute('aria-valuemin', String(PANEL_MIN));
+    splitter.setAttribute('aria-valuemax', String(panelMax()));
+    splitter.setAttribute('aria-valuenow', String(panelWidth));
+    if (timeline.data) {
+      Plotly.Plots.resize(timeline);  // the timeline takes the room that is left
+    }
+  }
+  // Wide enough for the longest "folder/repo (branches)" to fit on its line, within reason
+  function fittedPanelWidth() {
+    var widest = 0;
+    rows.forEach(function (row) {
+      var text = row.button.querySelector('.repo-text');
+      var side = row.button.querySelector('.repo-side');
+      // from the start of the first part to the end of the last: the width the label needs,
+      // whatever room it currently has
+      var needed = text.lastElementChild.getBoundingClientRect().right - text.firstElementChild.getBoundingClientRect().left;
+      widest = Math.max(widest, Math.ceil(needed) + side.offsetWidth);
+    });
+    // plus marker, gaps, the paddings of row and panel, and room for a scrollbar
+    return Math.min(widest + 82, Math.round(workspace.clientWidth * 0.4), 560);
+  }
+
+  function wireSplitter() {
+    setPanelWidth(+options.panel || +readPreference('panel') || fittedPanelWidth());
+    var dragging = false;
+    function finish() {
+      if (dragging) {
+        dragging = false;
+        splitter.classList.remove('is-dragging');
+        writePreference('panel', String(panelWidth));
+      }
+    }
+    splitter.addEventListener('pointerdown', function (event) {
+      dragging = true;
+      splitter.classList.add('is-dragging');
+      splitter.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+    splitter.addEventListener('pointermove', function (event) {
+      if (dragging) {
+        // the list ends at the right edge of the workspace; the divider is 12 pixels wide
+        setPanelWidth(workspace.getBoundingClientRect().right - event.clientX - 6);
+      }
+    });
+    splitter.addEventListener('pointerup', finish);
+    splitter.addEventListener('pointercancel', finish);
+    splitter.addEventListener('keydown', function (event) {
+      var target = { ArrowLeft: panelWidth + 24, ArrowRight: panelWidth - 24, Home: panelMax(), End: PANEL_MIN }[event.key];
+      if (target !== undefined) {
+        setPanelWidth(target);
+        writePreference('panel', String(panelWidth));
+        event.preventDefault();
+      }
+    });
+    // back to the width that fits the names
+    splitter.addEventListener('dblclick', function () {
+      writePreference('panel', '');
+      setPanelWidth(fittedPanelWidth());
+    });
+    window.addEventListener('resize', function () { setPanelWidth(panelWidth); });
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Header
   // ---------------------------------------------------------------------------------------------
   function describePeriod() {
@@ -1232,17 +1309,8 @@
       window.addEventListener('resize', function () { Plotly.Plots.resize(chart); });
       return;
     }
-    var queued = false;
-    new ResizeObserver(function () {
-      if (queued) {
-        return;
-      }
-      queued = true;
-      window.requestAnimationFrame(function () {
-        queued = false;
-        Plotly.Plots.resize(chart);
-      });
-    }).observe(chart);
+    // observers already report at most once per frame
+    new ResizeObserver(function () { Plotly.Plots.resize(chart); }).observe(chart);
   }
 
   // The range slider reports every animation frame while it is dragged; one update per frame is enough
@@ -1298,6 +1366,20 @@
         viewport: [window.innerWidth, window.innerHeight]
       },
       yrange: timeline._fullLayout.yaxis.range,
+      panel: {
+        width: panelWidth,
+        actual: document.querySelector('.repo-panel').getBoundingClientRect().width,
+        fitted: fittedPanelWidth(),
+        max: panelMax(),
+        workspace: workspace.clientWidth,
+        chart: timeline.getBoundingClientRect().width,
+        svg: timeline.querySelector('.main-svg').getBoundingClientRect().width,
+        rowHeights: rows.map(function (row) { return row.button.offsetHeight; }),
+        cutOff: rows.filter(function (row) {
+          var text = row.button.querySelector('.repo-text');
+          return text.scrollWidth > text.clientWidth;
+        }).length
+      },
       steps: state.steps,
       axis: {
         dayStep: timeline.layout.xaxis.dtick / DAY,
@@ -1436,6 +1518,10 @@
         commitSearch.dispatchEvent(new Event('input'));
       } else if (kind === 'more') {
         commitMore.click();
+      } else if (kind === 'key') {
+        splitter.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true }));
+      } else if (kind === 'fit') {
+        splitter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
       } else if (kind === 'hover') {
         // hover:<repository>:<commit> points at one commit, as the pointer would (negative: from the end)
         var commitIndex = +action.split(':')[2];
@@ -1464,7 +1550,9 @@
   buildPresets();
   buildHeatmap();
   rows = repos.map(buildRow);
+  rows.forEach(function (row) { repoList.appendChild(row.item); });
   wireRepoList();
+  wireSplitter();  // before the chart is drawn, so that it is drawn at its final width
   wireCommitList();
   Plotly.newPlot(timeline, buildTraces(), buildLayout(), { displaylogo: false }).then(function () {
     state.range = visibleRange();
