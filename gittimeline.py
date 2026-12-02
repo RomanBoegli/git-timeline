@@ -321,7 +321,8 @@ def format_hover_text(value, max_length=None):
     text = " ".join(str(value).split())
     if max_length is not None and len(text) > max_length:
         text = f"{text[:max_length - 3].rstrip()}..."
-    return html.escape(text)
+    # Plotly's hover text only decodes &amp; &lt; &gt;, so quotes must stay as they are
+    return html.escape(text, quote=False)
 
 def format_committer(email):
     if "@" not in email:
