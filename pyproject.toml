@@ -1,6 +1,6 @@
 [project]
 name = "git-timeline"
-version = "1.2.0"
+version = "2.0.0"
 description = "Visualizes commit history of multiple repositories at once."
 readme = "README.md"
 license = "MIT"
