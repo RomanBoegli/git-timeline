@@ -135,8 +135,7 @@ def create_commit_dataframe(commits):
         raise KeyError("No relevant commits found")
     if 'date' not in df.columns:
         raise KeyError("'date' column is missing from the DataFrame")
-    df.sort_values(by='date', inplace=True)
-    return df
+    return df.sort_values(by='date')
 
 def format_hover_text(value, max_length=None):
     text = " ".join(str(value).split())

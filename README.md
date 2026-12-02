@@ -6,21 +6,30 @@ Visualizes commits of multiple repositories at once.
 
 ## Setup
 
+Dependencies are managed with [uv](https://docs.astral.sh/uv/).
+
 ```bash
-pip install -r requirements.txt
+uv sync
 cp config.json.template config.json
 ```
+
+`uv sync` creates a project-local `.venv` with the exact versions pinned in
+`uv.lock`. To change dependencies, use `uv add <package>` / `uv remove <package>`,
+or `uv lock --upgrade` to refresh the pinned versions.
 
 ## Usage
 
 ```bash
-python gittimeline.py
+uv run gittimeline.py
 ```
+
+`uv run` keeps `.venv` in sync with `uv.lock` before each run, so there is no
+environment to activate.
 
 Use a different config file with:
 
 ```bash
-python gittimeline.py --config path/to/config.json
+uv run gittimeline.py --config path/to/config.json
 ```
 
 The script writes `commit_history_timeline.html` and opens it in the configured
