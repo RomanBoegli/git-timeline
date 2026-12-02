@@ -1,219 +1,148 @@
-"""Turn the collected commits into the HTML report."""
-import html
-import math
+"""Turn the collected commits into the HTML report.
+
+Python only prepares the data: the page (report.html, report.css, report.js) draws everything itself.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
 import sys
 import webbrowser
-from datetime import datetime, timedelta
+from collections import Counter
+from importlib import metadata, resources
+from pathlib import Path
 
-import pandas as pd
-import plotly.express as px
-
-# Marker diameter in pixels: grows with the order of magnitude of the changed lines
-MARKER_MIN_SIZE = 7
-MARKER_SIZE_PER_MAGNITUDE = 3.5
-MARKER_MAX_MAGNITUDE = 4
-
-def flatten_repos(repos):
-    """Convert repositories with their commits into the flat commit records the chart expects."""
-    commits = []
-    for repo in repos:
-        display_name = f"* {repo['name']}" if repo['pending'] else repo['name']
-        for commit in repo['commits']:
-            commits.append({
-                'committer': commit['committer'],
-                'branch': ", ".join(commit['branches']),
-                'hash': commit['hash'],
-                'message': commit['message'],
-                'date': commit['date'],
-                'time': commit['date'].strftime('%H:%M'),
-                'group': repo['folder'],
-                'repo': display_name,
-                'insertions': commit['insertions'],
-                'deletions': commit['deletions'],
-                'files': commit['files'],
-                'change_lines': commit['insertions'] + commit['deletions'],
-                'is_merge': commit['is_merge'],
-            })
-    return commits
-
-def create_commit_dataframe(commits):
-    return pd.DataFrame(commits).sort_values(by='date')
-
-def format_hover_text(value, max_length=None):
-    text = " ".join(str(value).split())
-    if max_length is not None and len(text) > max_length:
-        text = f"{text[:max_length - 3].rstrip()}..."
-    # Plotly's hover text only decodes &amp; &lt; &gt;, so quotes must stay as they are
-    return html.escape(text, quote=False)
+# Number of colours the page's palette offers; a repository is given one slot
+PALETTE_SIZE = 24
+# Commit messages are cut to this length; the page shows the subject line and a hover preview
+MESSAGE_LIMIT = 400
+PLACEHOLDER = re.compile(r"\{\{(css|payload|plotly|js)\}\}")
 
 def format_committer(email):
-    if "@" not in email:
-        return format_hover_text(email, 48)
+    """Shorten GitHub's no-reply addresses to the account part."""
+    name, _, domain = email.partition("@")
+    return name if domain == "users.noreply.github.com" else email
 
-    name, domain = email.split("@", 1)
-    if domain == "users.noreply.github.com":
-        email = name
-    return format_hover_text(email, 56)
+def repo_key(repo):
+    return f"{repo['folder']}/{repo['name']}"
 
-def format_change(insertions, deletions, files, is_merge):
-    if is_merge:
-        return "merge commit"
-    file_count = "1 file" if files == 1 else f"{files:,} files"
-    return f"+{insertions:,} / −{deletions:,} lines in {file_count}"
+def colour_cache_path():
+    cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache_home) / "git-timeline" / "colors.json"
 
-def marker_size(change_lines):
-    magnitude = min(math.log10(1 + change_lines), MARKER_MAX_MAGNITUDE)
-    return MARKER_MIN_SIZE + MARKER_SIZE_PER_MAGNITUDE * magnitude
+def assign_colours(keys, cache_path=None):
+    """Give every repository a palette slot and remember it, so its colour is the same on every run.
 
-def split_branch_names(branches):
-    return [branch.strip() for branch in branches.split(",") if branch.strip()]
+    A repository that was seen before keeps its slot. A new one takes the slot that is least used
+    among the repositories of this report, so colours repeat as late as possible.
+    """
+    remembered = {}
+    if cache_path is not None:
+        try:
+            stored = json.loads(cache_path.read_text(encoding="utf-8"))
+            remembered = {
+                key: slot for key, slot in stored.items()
+                if isinstance(slot, int) and not isinstance(slot, bool) and 0 <= slot < PALETTE_SIZE
+            }
+        except (OSError, ValueError, AttributeError):
+            remembered = {}
 
-def add_repo_legend_labels(df):
-    branches_by_repo = {}
-    for repo, repo_branches in df.groupby('repo')['branch']:
-        branches = sorted({
-            branch
-            for branch_list in repo_branches
-            for branch in split_branch_names(branch_list)
+    slots = {key: remembered[key] for key in keys if key in remembered}
+    usage = Counter(slots.values())
+    for key in sorted(keys):
+        if key not in slots:
+            slots[key] = min(range(PALETTE_SIZE), key=lambda slot: (usage[slot], slot))
+            usage[slots[key]] += 1
+
+    if cache_path is not None and any(key not in remembered for key in slots):
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps({**remembered, **slots}, indent=1, sort_keys=True), encoding="utf-8")
+        except OSError as error:
+            print(f"Could not remember the repository colours in {cache_path}: {error}", file=sys.stderr)
+    return slots
+
+def package_version():
+    try:
+        return metadata.version("git-timeline")
+    except metadata.PackageNotFoundError:
+        return ""
+
+def build_payload(repos, days, start_hour, end_hour, generated, colours, demo=False):
+    """Describe the report as plain data. Nothing in it reveals where the repositories live on disk."""
+    folders = sorted({repo['folder'] for repo in repos})
+    payload_repos, commits = [], []
+    for index, repo in enumerate(sorted(repos, key=lambda repo: (repo['folder'], repo['name']))):
+        payload_repos.append({
+            'folder': folders.index(repo['folder']),
+            'name': repo['name'],
+            'branches': sorted({branch for commit in repo['commits'] for branch in commit['branches']}),
+            'pending': bool(repo['pending']),
+            'colour': colours[repo_key(repo)],
         })
-        branches_by_repo[repo] = f"{repo} ({', '.join(branches)})"
+        for commit in repo['commits']:
+            commits.append([
+                index,
+                commit['date'].strftime("%Y-%m-%d %H:%M:%S"),  # local wall-clock time, shown as is
+                commit['hash'],
+                format_committer(commit['committer']),
+                ", ".join(commit['branches']),
+                commit['insertions'],
+                commit['deletions'],
+                commit['files'],
+                int(commit['is_merge']),
+                commit['message'][:MESSAGE_LIMIT],
+            ])
+    commits.sort(key=lambda row: (row[1], row[0], row[2]))
+    return {
+        'meta': {
+            'generated': generated.strftime("%Y-%m-%d %H:%M:%S"),
+            'days': days,
+            'startHour': start_hour,
+            'endHour': end_hour,
+            'demo': demo,
+            'version': package_version(),
+        },
+        'folders': folders,
+        'repos': payload_repos,
+        'commits': commits,
+    }
 
-    df['repo_label'] = df['repo'].map(branches_by_repo)
-    return df
+def embed_json(payload):
+    """Serialise the payload so that no text in it can end the surrounding script element."""
+    data = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    return data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
-def generate_plot(df, start_hour, end_hour):
-    # Show the most recent 8 days initially; the range slider reaches the rest
-    end_date = df['date'].max() + timedelta(days=1)
-    start_date = end_date - timedelta(days=8)
+def plotly_script(use_cdn=False):
+    from plotly.offline import get_plotlyjs, get_plotlyjs_version
 
-    tick_start = datetime(2000, 1, 1, start_hour)
-    tick_end = datetime(2000, 1, 1, end_hour) + timedelta(hours=1)
-    # unique() drops the closing 00:00 tick when the range covers the whole day
-    hourly_ticks = pd.date_range(tick_start, tick_end, freq="h").strftime('%H:%M').unique()
-    all_possible_ticks = pd.date_range(tick_start, tick_end, freq="1min").strftime('%H:%M').unique()
+    source = get_plotlyjs()
+    if use_cdn:
+        digest = base64.b64encode(hashlib.sha256(source.encode("utf-8")).digest()).decode("ascii")
+        url = f"https://cdn.plot.ly/plotly-{get_plotlyjs_version()}.min.js"
+        return f'<script charset="utf-8" src="{url}" integrity="sha256-{digest}" crossorigin="anonymous"></script>'
+    if re.search(r"</script|<!--", source, re.IGNORECASE):
+        raise RuntimeError("The bundled plotly.js cannot be embedded safely; use --cdn instead.")
+    return f"<script>{source}</script>"
 
-    df = df.copy()
-    df['time'] = pd.Categorical(df['time'], categories=all_possible_ticks, ordered=True)
+def read_page_file(name):
+    return resources.files("gittimeline").joinpath(name).read_text(encoding="utf-8")
 
-    df = df.sort_values(by=['group', 'repo'])
-    df = add_repo_legend_labels(df)
+def render_report(payload, use_cdn=False):
+    """Return the complete, self-contained HTML page."""
+    parts = {
+        'css': read_page_file("report.css"),
+        'payload': embed_json(payload),
+        'plotly': plotly_script(use_cdn),
+        'js': read_page_file("report.js"),
+    }
+    # One pass with a function: nothing inside the inserted parts is interpreted again
+    return PLACEHOLDER.sub(lambda match: parts[match.group(1)], read_page_file("report.html"))
 
-    df['marker_size'] = df['change_lines'].map(marker_size)
-    df['short_hash'] = df['hash'].str[:8]
-    df['repo_hover'] = df['repo'].map(format_hover_text)
-    df['branch_hover'] = df['branch'].map(format_hover_text)
-    df['committer_hover'] = df['committer'].map(format_committer)
-    df['message_hover'] = df['message'].map(lambda message: format_hover_text(message, 110))
-    df['change_hover'] = [
-        format_change(*values)
-        for values in zip(df['insertions'], df['deletions'], df['files'], df['is_merge'])
-    ]
-
-    accepted_symbols = ['circle', 'square', 'diamond', 'cross', 'x', 'triangle-up']
-    color_sequence = (
-        px.colors.qualitative.Bold
-        + px.colors.qualitative.Dark24
-        + px.colors.qualitative.Alphabet
-    )
-    fig = px.scatter(
-        df,
-        # The full timestamp is used on purpose: within a day, commits drift to the right as time passes
-        x='date',
-        y='time',
-        color='repo_label',
-        symbol='group',
-        symbol_sequence=accepted_symbols,
-        color_discrete_sequence=color_sequence,
-        size='marker_size',
-        title='Commit History Timeline',
-        labels={'date': 'Date', 'time': 'Time of Day'},
-        custom_data=[
-            'repo_hover',
-            'branch_hover',
-            'short_hash',
-            'committer_hover',
-            'message_hover',
-            'change_hover',
-        ],
-    )
-
-    fig.update_layout(
-        xaxis_title='Date',
-        yaxis_title='Time of Day',
-        xaxis_rangeslider_visible=True,
-        autosize=True,
-        margin=dict(l=72, r=28, t=72, b=58),
-        plot_bgcolor='white',
-        paper_bgcolor='white',
-        hovermode='closest',
-        hoverlabel=dict(
-            bgcolor='rgba(255, 255, 255, 0.98)',
-            bordercolor='#4b5563',
-            align='left',
-            font=dict(
-                color='#111827',
-                size=13,
-                family='Arial, sans-serif',
-            ),
-        ),
-        legend=dict(
-            title_text='Repository',
-            orientation='v',
-            itemsizing='constant',
-            font=dict(size=12),
-        ),
-        xaxis=dict(
-            range=[start_date, end_date],
-            tickformat="%b %d (%a)\n%Y",
-            gridcolor='#eaeef2',
-            zeroline=False,
-            rangeslider=dict(
-                bgcolor='rgba(241, 245, 249, 0.55)',
-                bordercolor='#cbd5e1',
-                borderwidth=1,
-                thickness=0.08,
-            ),
-        ),
-        yaxis=dict(
-            categoryorder='array',
-            categoryarray=all_possible_ticks,
-            tickvals=hourly_ticks,
-            gridcolor='#f1f3f5',
-        ),
-    )
-
-    fig.update_traces(
-        selector=dict(mode='markers'),
-        marker=dict(
-            # The size column already holds pixel diameters, independent of the other commits
-            sizemode='diameter',
-            sizeref=1,
-            line=dict(width=1.25, color='black'),
-            opacity=0.68,
-        ),
-        hovertemplate=(
-            "<b>%{customdata[0]}</b><br>"
-            "Branch: %{customdata[1]}<br>"
-            "Commit: %{customdata[2]}<br>"
-            "Committer: %{customdata[3]}<br>"
-            "When: %{x|%b %d, %Y} at %{y}<br>"
-            "Change: %{customdata[5]}<br>"
-            "<br>%{customdata[4]}"
-            "<extra></extra>"
-        ),
-    )
-
-    return fig
-
-def save_plot(fig, output_path, use_cdn=False):
+def write_report(payload, output_path, use_cdn=False):
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.write_html(
-        output_path,
-        include_plotlyjs='cdn' if use_cdn else True,
-        config={'responsive': True},
-        default_width='100%',
-        default_height='100vh',
-    )
+    output_path.write_text(render_report(payload, use_cdn), encoding="utf-8")
 
 def open_in_browser(output_path, browser=None):
     url = output_path.resolve().as_uri()

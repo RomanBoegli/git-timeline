@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .collect import ALL_BRANCHES, collect_commits, find_git_repos
 from .demo import generate_demo_repos
-from .report import create_commit_dataframe, flatten_repos, generate_plot, open_in_browser, save_plot
+from .report import assign_colours, build_payload, colour_cache_path, open_in_browser, repo_key, write_report
 
 CONFIG_NAME = "config.json"
 DEFAULT_OUTPUT = "commit_history_timeline.html"
@@ -144,10 +144,12 @@ def parse_args():
 
 def main():
     args = parse_args()
+    now = datetime.now()
     if args.demo:
         days = args.days if args.days is not None else DEFAULT_DAYS
         start_hour, end_hour, browser = DEFAULT_START_HOUR, DEFAULT_END_HOUR, None
-        repos = generate_demo_repos(days, start_hour, end_hour)
+        now = now.replace(hour=18, minute=0, second=0, microsecond=0)
+        repos = generate_demo_repos(days, start_hour, end_hour, now)
     else:
         try:
             settings = read_settings(load_config(find_config(args.config)))
@@ -160,17 +162,18 @@ def main():
         start_hour, end_hour, browser = settings['start_hour'], settings['end_hour'], settings['browser']
 
         found = find_git_repos(settings['base_dirs'], settings['include_nested_repos'])
-        time_back_scope = datetime.now() - timedelta(days=days)
+        time_back_scope = now - timedelta(days=days)
         repos = collect_commits(
             found, settings['branches'], settings['committers_patterns'], time_back_scope, start_hour, end_hour
         )
         if not repos:
             sys.exit(f"No matching commits in the last {days:g} days ({len(found)} repositories searched).")
 
-    df = create_commit_dataframe(flatten_repos(repos))
-    fig = generate_plot(df, start_hour, end_hour)
+    # The sample report always looks the same; real repositories keep their colour between runs
+    colours = assign_colours([repo_key(repo) for repo in repos], None if args.demo else colour_cache_path())
+    payload = build_payload(repos, days, start_hour, end_hour, now, colours, demo=args.demo)
     output_path = Path(args.output).expanduser()
-    save_plot(fig, output_path, use_cdn=args.cdn)
-    print(f"Timeline with {len(df)} commits from {len(repos)} repositories saved to {output_path}")
+    write_report(payload, output_path, use_cdn=args.cdn)
+    print(f"Timeline with {len(payload['commits'])} commits from {len(repos)} repositories saved to {output_path}")
     if not args.no_open:
         open_in_browser(output_path, browser)
