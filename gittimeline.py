@@ -1,8 +1,10 @@
 import os
+import sys
 import json
 import argparse
 import html
-from git import Repo
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import pandas as pd
 import plotly.express as px
@@ -10,6 +12,12 @@ import re
 import webbrowser
 
 ALL_BRANCHES = "_all_"
+MAX_WORKERS = 8
+FIELD_SEP = "\x1f"
+RECORD_SEP = "\x1e"
+LOG_FORMAT = FIELD_SEP.join(["%H", "%ce", "%ct", "%B"]) + RECORD_SEP
+# Dependency folders that are never searched for nested repositories
+SKIPPED_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".tox", ".cache", "site-packages"}
 
 def load_config(config_file_path):
     with open(config_file_path) as config_file:
@@ -20,106 +28,137 @@ def normalize_branches(branches):
         return [branches]
     return branches
 
-def find_git_repos(base_dirs):
+def find_git_repos(base_dirs, include_nested=False):
+    """Return (path, group) for every git repository below the base directories."""
     repos = []
     for base_dir in base_dirs:
         expanded_base_dir = os.path.expanduser(base_dir)
-        for root, dirs, files in os.walk(expanded_base_dir):
+        base_folder_name = os.path.basename(os.path.normpath(base_dir))
+        for root, dirs, _files in os.walk(expanded_base_dir):
+            dirs.sort()
             if '.git' in dirs:
-                repo_name = os.path.basename(root)
-                base_folder_name = os.path.basename(os.path.normpath(base_dir))
-                repos.append((f"{base_folder_name}/{repo_name}", root, base_folder_name))
-                dirs.remove('.git')  # Prevents searching inside .git directories
+                repos.append((root, base_folder_name))
+                if not include_nested:
+                    dirs[:] = []  # A repository's working tree is not searched any further
+                    continue
+            dirs[:] = [d for d in dirs if d != '.git' and d not in SKIPPED_DIRS]
     return repos
 
-def resolve_branches(repo, branches):
+def run_git(repo_path, *args, stdin=None):
+    result = subprocess.run(
+        ["git", "--no-optional-locks", "-C", repo_path, *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    return result.stdout
+
+def list_local_branches(repo_path):
+    """Map each local branch to its upstream status, e.g. '[ahead 2]', '[gone]' or ''."""
+    output = run_git(
+        repo_path, "for-each-ref", "--format=%(refname:lstrip=2)%09%(upstream:track)", "refs/heads"
+    )
+    return dict(line.split("\t", 1) for line in output.splitlines() if line)
+
+def resolve_branches(local_branches, branches):
     if ALL_BRANCHES in branches:
-        return sorted(head.name for head in repo.heads)
+        return sorted(local_branches)
+    return [branch for branch in dict.fromkeys(branches) if branch in local_branches]
 
-    resolved_branches = []
-    for branch in branches:
-        if branch in repo.heads and branch not in resolved_branches:
-            resolved_branches.append(branch)
-    return resolved_branches
-
-def has_pending_changes(repo, branches):
+def has_pending_changes(repo_path, local_branches, branches):
     """Check if a repo has uncommitted changes or unpushed commits."""
-    # Check for uncommitted changes (staged, unstaged, or untracked)
-    if repo.is_dirty(untracked_files=True):
+    # Uncommitted changes (staged, unstaged, or untracked)
+    if run_git(repo_path, "status", "--porcelain").strip():
         return True
-    # Check for unpushed commits on any of the tracked branches
-    for branch in branches:
-        if branch in repo.heads:
-            local_branch = repo.heads[branch]
-            tracking = local_branch.tracking_branch()
-            if tracking is not None:
-                try:
-                    ahead = list(repo.iter_commits(f'{tracking.name}..{local_branch.name}'))
-                    if ahead:
-                        return True
-                except Exception:
-                    pass
-    return False
+    # Unpushed commits on any of the tracked branches
+    return any("ahead" in local_branches[branch] for branch in branches)
+
+def read_branch_commits(repo_path, branch, since):
+    output = run_git(repo_path, "log", f"--since={since}", f"--format={LOG_FORMAT}", f"refs/heads/{branch}", "--")
+    for record in output.split(RECORD_SEP):
+        record = record.lstrip("\n")
+        if not record:
+            continue
+        commit_hash, email, timestamp, message = record.split(FIELD_SEP, 3)
+        yield commit_hash, email, datetime.fromtimestamp(int(timestamp)), message
+
+def read_change_sizes(repo_path, commit_hashes):
+    """Return the number of changed lines per commit, using a single git call."""
+    output = run_git(
+        repo_path, "log", "--no-walk=unsorted", "--stdin", "--numstat", "--no-renames",
+        "--diff-merges=first-parent", "--format=%x00%H",
+        stdin="\n".join(commit_hashes) + "\n",
+    )
+    sizes = {}
+    for block in output.split("\x00")[1:]:
+        lines = block.splitlines()
+        total = 0
+        for row in lines[1:]:
+            columns = row.split("\t")
+            if len(columns) >= 3:  # binary files are reported as "-" and count as 0
+                total += sum(int(value) for value in columns[:2] if value.isdigit())
+        sizes[lines[0]] = total
+    return sizes
+
+def collect_repo_commits(repo_path, base_folder, branches, committers_patterns, time_back_scope, start_hour, end_hour):
+    local_branches = list_local_branches(repo_path)
+    repo_branches = resolve_branches(local_branches, branches)
+    since = time_back_scope.strftime("%Y-%m-%d %H:%M:%S")
+
+    commits = {}
+    for branch in repo_branches:
+        for commit_hash, email, commit_time, message in read_branch_commits(repo_path, branch, since):
+            if commit_hash in commits:
+                commits[commit_hash]['branch'] += f", {branch}"
+                continue
+            if commit_time < time_back_scope or not start_hour <= commit_time.hour <= end_hour:
+                continue
+            if not is_valid_committer(email, committers_patterns):
+                continue
+            commits[commit_hash] = {
+                'committer': email,
+                'branch': branch,
+                'hash': commit_hash,
+                'message': message,
+                'date': commit_time,
+                'time': commit_time.strftime('%H:%M'),
+                'group': base_folder,
+            }
+    if not commits:
+        return []
+
+    # Only repositories that show up in the plot pay for the stats and the status check
+    sizes = read_change_sizes(repo_path, list(commits))
+    display_name = os.path.basename(repo_path)
+    if has_pending_changes(repo_path, local_branches, repo_branches):
+        display_name = f"* {display_name}"
+    for commit in commits.values():
+        commit['repo'] = display_name
+        commit['change_lines'] = sizes.get(commit['hash'], 0)
+        commit['change_size_cat'] = categorize_commit_size(commit['change_lines'])
+    return list(commits.values())
 
 def collect_commits(repos, branches, committers_patterns, time_back_scope, start_hour, end_hour):
-    commits = []
-    seen_commits = {}
-    for repo_name, repo_path, base_folder in repos:
-        repo = Repo(repo_path)
-        repo_branches = resolve_branches(repo, branches)
-        pending = has_pending_changes(repo, repo_branches)
-        display_name = f"* {os.path.basename(repo.working_tree_dir)}" if pending else os.path.basename(repo.working_tree_dir)
-        for branch in repo_branches:
-            branch_commits = process_branch(
-                repo,
-                branch,
-                committers_patterns,
-                time_back_scope,
-                start_hour,
-                end_hour,
-                base_folder,
-                display_name,
+    def collect(repo):
+        repo_path, base_folder = repo
+        try:
+            return collect_repo_commits(
+                repo_path, base_folder, branches, committers_patterns, time_back_scope, start_hour, end_hour
             )
-            for commit in branch_commits:
-                key = (repo_path, commit["hash"])
-                if key in seen_commits:
-                    existing_branches = seen_commits[key]["branch"].split(", ")
-                    if branch not in existing_branches:
-                        seen_commits[key]["branch"] = f'{seen_commits[key]["branch"]}, {branch}'
-                    continue
+        except (subprocess.CalledProcessError, OSError) as error:
+            detail = (getattr(error, "stderr", None) or str(error)).strip().splitlines()[-1]
+            print(f"Skipping {repo_path}: {detail}", file=sys.stderr)
+            return []
 
-                seen_commits[key] = commit
-                commits.append(commit)
-    return commits
-
-def process_branch(repo, branch, committers_patterns, time_back_scope, start_hour, end_hour, base_folder, display_name=None):
-    branch_commits = []
-    since = time_back_scope.strftime("%Y-%m-%d %H:%M:%S")
-    for commit in repo.iter_commits(branch, since=since):
-        commit_time = datetime.fromtimestamp(commit.committed_date)
-        if commit_time >= time_back_scope and start_hour <= commit_time.hour <= end_hour:
-            if is_valid_committer(commit.committer.email, committers_patterns):
-                branch_commits.append(process_commit(commit, repo, branch, base_folder, display_name))
-    return branch_commits
+    # The work is done by git subprocesses, so threads scale well here
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        return [commit for repo_commits in pool.map(collect, repos) for commit in repo_commits]
 
 def is_valid_committer(email, committers_patterns):
     return any(pattern.match(email) for pattern in committers_patterns)
-
-def process_commit(commit, repo, branch, base_folder, display_name=None):
-    diff = commit.stats.total['lines']
-    size_category = categorize_commit_size(diff)
-    return {
-        'repo': display_name if display_name else os.path.basename(repo.working_tree_dir),
-        'committer': commit.committer.email,
-        'branch': branch,
-        'hash': commit.hexsha,
-        'message': commit.message,
-        'date': datetime.fromtimestamp(commit.committed_date),
-        'time': datetime.fromtimestamp(commit.committed_date).strftime('%H:%M'),
-        'group': base_folder,
-        'change_lines': diff,
-        'change_size_cat': size_category
-    }
 
 def categorize_commit_size(diff):
     if diff < 20:
@@ -317,7 +356,7 @@ def main():
     browser = config['browser']
     start_hour, end_hour = get_work_hours(config)
 
-    repos = find_git_repos(base_dirs)
+    repos = find_git_repos(base_dirs, config.get("include_nested_repos", False))
     time_back_scope = datetime.now() - timedelta(days=days)
     commits = collect_commits(repos, branches, committers_patterns, time_back_scope, start_hour, end_hour)
     df = create_commit_dataframe(commits)
